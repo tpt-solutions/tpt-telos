@@ -570,14 +570,14 @@ Phase 7 additions:
   fallback for unhandled `Expr` variants in CE evaluation now fires a `debug_assert!(false, ...)`
   in debug builds, ensuring new AST expression kinds are caught at test time rather than
   producing misleading CE witnesses. (`crates/tpt-telos-agent/src/static_agent.rs`)
-- [ ] **Aggregate expression lowering audit** — `sum(...)` in contracts computes a `Linear`
-  sum successfully but then returns `Err(...)` before emitting a constraint. Needs either
-  proper integration via `linearize` at the comparison level, or an explicit
-  "unsupported" error surfaced at constraint-extraction time (not a silent Err at the inner loop).
-  (`crates/tpt-telos-ir/src/extract.rs` around line 618)
+- [x] **Aggregate expression lowering audit** — `sum(...)` and `count(...)` in comparisons are
+  now lowered as linear expressions (`aggregate_linear` in `linearize`/`linearize_bounded`).
+  `min`/`max` and non-constant `count` predicates are rejected with an explicit "not linear"
+  error; a bare aggregate outside a comparison is rejected as a value.
+  (`crates/tpt-telos-ir/src/extract.rs`; tests in `crates/tpt-telos-ir/tests/extract.rs`)
 
-> Phase 14 (partial): OnceLock fix, apply_fixes recursion, and eval debug_assert are implemented
-> and tested. Aggregate lowering audit is tracked as an open item for a follow-up commit.
+> Phase 14: OnceLock fix, apply_fixes recursion, eval debug_assert, and the aggregate lowering
+> audit are implemented and tested.
 
 ## Phase 15: Test Coverage — Router Tests & CI Fix (2026-08-20)
 
@@ -592,9 +592,8 @@ Phase 7 additions:
   `UnrecognizedBoundaryFlag`, `UnrecognizedStateValue`), `@state(persistent|ephemeral)` parsing,
   `route()` vs `route_checked()` consistency, `is_rust()` helper, and non-boundary attribute
   passthrough. (`crates/tpt-telos-router/tests/router.rs`)
-- [ ] **CI action name audit** — verify whether `taiki197/install-action@cargo-llvm-cov` in
-  `.github/workflows/ci.yml` is correct or should be `taiki-e/install-action`. Fix if it's a typo.
-  (`.github/workflows/ci.yml`)
+- [x] **CI action name audit** — `taiki197/install-action` was a typo; the workflow now uses
+  `taiki-e/install-action@cargo-llvm-cov`. (`.github/workflows/ci.yml`)
 
 ## Phase 16: `tpt-telos-prove` Standalone Crate (2026-08-20)
 
@@ -609,8 +608,9 @@ Phase 7 additions:
 - [x] Add `crates/tpt-telos-prove` to workspace `Cargo.toml` members
 - [x] 17 unit tests passing across json/contradiction/prove modules
 - [x] `crates/tpt-telos-prove/README.md` with install/usage/schema docs
-- [ ] Remove or replace `tpt-telos-sdk`'s `telos-prove` binary (shim or delete)
-- [ ] Update `CLAUDE.md` workspace-layout section and SDK README
+- [x] Remove `tpt-telos-sdk`'s `telos-prove` binary (deleted; its tests moved to
+  `crates/tpt-telos-prove/tests/`, the release publish loop now includes `tpt-telos-prove`)
+- [x] Update `CLAUDE.md` workspace-layout section and SDK README
 
 ## Phase 17: Equality-Substitution Preprocessing in the Verifier (2026-08-20)
 
@@ -620,13 +620,16 @@ Phase 7 additions:
 > proof chains explicit and auditable — critical for the "high-consequence numeric module" use case.
 > Unlocks canonical ledger / rate-limiter / quota-tracker / FSM verification with minimal contracts.
 
-- [ ] `equality_substitute(constraints: &mut Vec<Constraint>)` in `solver.rs` — scan for `Eq`
+> Note: these four items were implemented in commit `617999d`; the boxes were not ticked then.
+> Re-verified: `tests/substitution.rs` (12 passed) and the ledger/rate-limiter/quota CLI tests.
+
+- [x] `equality_substitute(constraints: &mut Vec<Constraint>)` in `solver.rs` — scan for `Eq`
   where one side is a single variable, substitute to fixpoint, remove defining equalities
   (`crates/tpt-telos-verifier/src/solver.rs`)
-- [ ] Call `equality_substitute` at the top of `verify()` / `unsat_checked()` before FM elimination
-- [ ] New test file `crates/tpt-telos-verifier/tests/substitution.rs` — ledger, rate-limiter,
+- [x] Call `equality_substitute` at the top of `verify()` / `unsat_checked()` before FM elimination
+- [x] New test file `crates/tpt-telos-verifier/tests/substitution.rs` — ledger, rate-limiter,
   quota, FSM cases; chained substitutions
-- [ ] New example fixtures: `examples/ledger.telos`, `examples/rate_limiter.telos`,
+- [x] New example fixtures: `examples/ledger.telos`, `examples/rate_limiter.telos`,
   `examples/quota.telos` — wired into `tpt-telos/tests/cli.rs`
 
 ## Phase 18: Language Extensions (2026-08-20)
@@ -634,30 +637,39 @@ Phase 7 additions:
 > Three targeted language/IR improvements: boolean literal support (`true`/`false`), `match` arms
 > with `mutate state` blocks, and array length constraint extraction.
 
-- [ ] **Boolean literals** — `true`/`false` parsed as `Expr::Bool(bool)`, lowered to `1`/`0`
+- [x] **Boolean literals** — `true`/`false` parsed as `Expr::Bool(bool)`, lowered to `1`/`0`
   in the IR (FM solver unchanged), emitted as `true`/`false` in Rust/Go/Python codegen.
-  Update `grammar.ebnf`, lexer, AST, IR extract, codegen, and pretty-printer.
-  (`crates/tpt-telos-parser/src/{lexer,ast}.rs`, `crates/tpt-telos-ir/src/extract.rs`,
-  `crates/tpt-telos-codegen/src/{lib,go,python}.rs`)
-- [ ] **`match` with `mutate state` arms** — extend `extract_stmt` for `Stmt::Match` to support
-  `mutate state` inside arm bodies; each arm becomes a separate DNF branch.
-  (`crates/tpt-telos-ir/src/extract.rs` around line 921)
-- [ ] **Array length IR constraints** — extract `arr.len() == N` comparisons in `requires`/
-  `ensures` into `Constraint::Eq` pairs. Symbolic index support stays out-of-scope.
-  (`crates/tpt-telos-ir/src/extract.rs`)
+  Grammar, lexer, AST, IR extract, codegen, and pretty-printer updated.
+  Fixture `examples/booleans.telos`; tests in `crates/tpt-telos-verifier/tests/booleans.rs`.
+- [x] **`match` with `mutate state` arms** — `process_body_stmts` splits `Stmt::Match` per arm:
+  each arm is a guarded branch (`scrutinee == literal`, with earlier literals as `Ne` premises,
+  which the solver drops conservatively). Only literal and `_` patterns are accepted.
+  Fixture `examples/match_mutate.telos`; tests in `crates/tpt-telos-verifier/tests/match_mutate.rs`.
+- [x] **Array length IR constraints** — implemented as a constant rewrite rather than `Eq` pairs:
+  `x.len()` and `x.f.len()` are replaced by the declared `[T; N]` length before lowering, so no
+  extra constraints are needed. Slices are rejected as "not statically known".
+  Fixture `examples/array_length.telos`; tests in `crates/tpt-telos-verifier/tests/array_length.rs`.
 
 ## Phase 19: DX & Ecosystem (2026-08-20)
 
 > Three ecosystem improvements: LSP workspace-wide symbol index, FFI type expansion, and Go
 > payload-carrying enum codegen.
+>
+> Correction to Phase 7: no Rust enum codegen existed, and Go enum codegen was unit-only. Enum
+> codegen for Go is added in this phase (below). Rust enum codegen is still not implemented.
 
-- [ ] **LSP workspace symbol index** — implement `workspace/didChangeWatchedFiles` /
-  `workspace/symbol` with a background indexer scanning all `.telos` files on `initialize`.
-  Wire into definition/references/completion handlers.
-  (`crates/tpt-telos-lsp/src/analysis.rs`, `lib.rs`)
-- [ ] **FFI bridge: `f64` and flattened nested struct fields** — extend `ffi.rs` to support
-  `f64` (passed as `u64` bit patterns + transmute) and nested struct fields expanded field-by-field.
-  (`crates/tpt-telos-codegen/src/ffi.rs`)
-- [ ] **Go payload-carrying enum variants** — emit tagged structs per variant with a `Kind`
-  discriminant field (Go's idiomatic sum-type pattern).
-  (`crates/tpt-telos-codegen/src/go.rs`)
+- [x] **LSP workspace symbol index** — `initialize` starts a background thread that scans `.telos`
+  files under the workspace root (skips dot-dirs, `target`, `node_modules`; capped at 5000 files).
+  Open documents override disk content. Handles `workspace/symbol` and
+  `workspace/didChangeWatchedFiles`, and registers a `**/*.telos` watcher. Definition, references
+  and completion are not wired to the index yet.
+  (`crates/tpt-telos-lsp/src/lib.rs`; tests in `crates/tpt-telos-lsp/tests/workspace.rs`)
+- [x] **FFI bridge: `f64` and flattened nested struct fields** — `Float64` crosses the C ABI as a
+  `uint64_t` IEEE bit pattern (not a transmute); nested structs are flattened into one cell per
+  leaf field (`root_a_b`). Rust-owned structs used by Go wrappers are declared in `ffi.go`.
+  (`crates/tpt-telos-codegen/src/ffi.rs`; fixture `examples/ffi_types.telos`; tests in
+  `crates/tpt-telos-codegen/tests/ffi_types.rs`)
+- [x] **Go payload-carrying enum variants** — each enum emits `XKind int` with iota constants,
+  one struct per variant, and a wrapper struct with a `Kind` field. Rust enum codegen is still
+  missing. (`crates/tpt-telos-codegen/src/go.rs`; fixture `examples/go_enum.telos`; CLI test
+  `go_enum_fixture_generates_tagged_unions_that_compile`)

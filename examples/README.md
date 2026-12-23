@@ -28,10 +28,18 @@ with `wallet.telos` and `microservice.telos`, then read the domain-focused demos
 | `microservice.telos` | Showcase #3: dual-backend compilation with the automatic FFI bridge. |
 | `eject.telos` | The eject hatch: `@eject(rust)` marks a function as a trusted opaque block (`*_impl`) wrapped by a generated contract guard enforcing `requires`/`ensures` at runtime. |
 | `float.telos` | `Float32`/`Float64` type parsing and codegen; documents that the IR currently treats floats as integers (QF_LRA). |
-| `array_test.telos` | `[T; N]` fixed-array type in function signatures; shows parser/codegen support and documents the absence of IR length-constraint extraction. |
+| `array_test.telos` | `[T; N]` fixed-array type in function signatures; shows parser/codegen support. |
+| `array_length.telos` | `x.len()` and `x.f.len()` in contracts rewritten to the declared `[T; N]` length before lowering. Slices are rejected as not statically known. |
 | `disjunction.telos` | `requires a \|\| b` DNF expansion into independent verification sub-problems; `ensures` disjunction satisfied when at least one branch holds. |
 | `intent.telos` | Body-elided (intent-only) functions: the compiler synthesizes implementations from `ensures` contracts alone, then verifies them. |
 | `interval.telos` | Nonlinear interval bounding: `ensures x * y <= 50` over-approximated via interval arithmetic when both variables have bounded `requires`; result tagged `[interval-bounded]`. |
 | `cross_module.telos` | Cross-module invariant references: `Operations` uses `Counter` declared in `Core`; demonstrates the global type-resolution pass in `tpt-telos-ir`. |
 | `physics.telos` | `@boundary(ml_training)` routed to the Python/JAX backend; demonstrates the Python codegen target with `@dataclass` structs and runtime `assert` guards. |
 | `overflow.telos` | Integer bounds at the `i64` extremes; exercises the solver's checked-`i128` arithmetic so large magnitudes degrade conservatively (no panic, no spurious contradiction) instead of overflowing. |
+| `booleans.telos` | `true`/`false` literals in contracts, lowered to `1`/`0` in the IR and emitted as booleans by codegen. |
+| `match_mutate.telos` | `match` arms that contain `mutate state`; each arm is verified as a separate guarded branch (literal arms and a `_` arm). |
+| `ledger.telos` | Canonical high-consequence numeric module: balance updates proven through equality substitution. |
+| `rate_limiter.telos` | Rate-limiter state machine verified through equality substitution. |
+| `quota.telos` | Quota tracker verified through equality substitution. |
+| `go_enum.telos` | Enums in a Go-routed module: tagged-union codegen (`XKind` discriminant plus one struct per variant). |
+| `ffi_types.telos` | FFI bridge with `Float64` parameters and nested structs, shared across a Rust module (`Pricing`) and a Go module (`Billing`). |
