@@ -273,7 +273,7 @@ fn route_and_route_checked_agree_on_target() {
     ];
     for f in flags {
         let attr = flag_attr(f);
-        let simple = route(&[attr.clone()]);
+        let simple = route(std::slice::from_ref(&attr));
         let (checked, _) = route_checked(&[attr], "M");
         assert_eq!(
             simple.target, checked.target,

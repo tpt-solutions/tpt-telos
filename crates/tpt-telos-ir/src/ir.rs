@@ -175,7 +175,11 @@ impl Linear {
         Linear {
             terms: self.terms.iter().map(|(v, c)| (v.clone(), -*c)).collect(),
             constant: -self.constant,
-            products: self.products.iter().map(|(a, b, k)| (a.clone(), b.clone(), -*k)).collect(),
+            products: self
+                .products
+                .iter()
+                .map(|(a, b, k)| (a.clone(), b.clone(), -*k))
+                .collect(),
         }
     }
 
@@ -194,7 +198,11 @@ impl Linear {
         Linear {
             terms: self.terms.iter().map(|(v, c)| (v.clone(), c * k)).collect(),
             constant: self.constant * k,
-            products: self.products.iter().map(|(a, b, c)| (a.clone(), b.clone(), c * k)).collect(),
+            products: self
+                .products
+                .iter()
+                .map(|(a, b, c)| (a.clone(), b.clone(), c * k))
+                .collect(),
         }
     }
 

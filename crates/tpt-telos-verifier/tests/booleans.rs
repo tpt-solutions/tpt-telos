@@ -51,7 +51,9 @@ fn false_requires_makes_the_function_vacuously_verified() {
 #[test]
 fn true_requires_adds_no_assumption() {
     // Without the `true` premise this claim is not provable, so `true` must not add one.
-    assert!(!verify_src(&func_with("requires true\n    ensures v.level == 7")));
+    assert!(!verify_src(&func_with(
+        "requires true\n    ensures v.level == 7"
+    )));
 }
 
 #[test]

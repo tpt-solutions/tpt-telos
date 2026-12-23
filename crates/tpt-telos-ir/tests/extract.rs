@@ -605,7 +605,10 @@ fn aggregate_min_max_over_range_is_rejected_explicitly() {
         }
     "#;
     let err = extract(&parse(src).unwrap()).unwrap_err();
-    assert!(err.contains("max") && err.contains("not linear"), "unexpected error: {err}");
+    assert!(
+        err.contains("max") && err.contains("not linear"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]

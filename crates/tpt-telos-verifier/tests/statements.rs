@@ -41,7 +41,9 @@ module M {{
 
 #[test]
 fn true_claim_about_the_assignment_verifies() {
-    assert!(verify_src(&with_ensures("bucket.tokens == old(bucket.tokens) - cost")));
+    assert!(verify_src(&with_ensures(
+        "bucket.tokens == old(bucket.tokens) - cost"
+    )));
 }
 
 #[test]
@@ -74,5 +76,8 @@ module M {
 "#;
     let modules = parse(src).expect("parse");
     let err = extract(&modules).expect_err("repeated assignment must be refused");
-    assert!(err.contains("assigned more than once"), "unexpected error: {err}");
+    assert!(
+        err.contains("assigned more than once"),
+        "unexpected error: {err}"
+    );
 }

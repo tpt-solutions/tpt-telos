@@ -37,7 +37,10 @@ module M {{
 #[test]
 fn match_fixture_verifies() {
     let src = std::fs::read_to_string("../../examples/match_mutate.telos").expect("fixture");
-    assert!(verify_src(&src), "examples/match_mutate.telos should verify");
+    assert!(
+        verify_src(&src),
+        "examples/match_mutate.telos should verify"
+    );
 }
 
 #[test]
