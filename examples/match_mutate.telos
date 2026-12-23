@@ -1,0 +1,33 @@
+// A `match` whose arms mutate state. Each arm is verified as its own branch: under
+// `code == 0` the counter gains 1, under `code == 1` it gains 2, and any other code
+// leaves it unchanged. Regression fixture for match-arm mutation; see
+// crates/tpt-telos-verifier/tests/match_mutate.rs.
+@boundary(cpu_bound)
+module Dispatch {
+    invariant Counter {
+        hits >= 0
+    }
+
+    func tally(c: Counter, code: Int)
+        requires code >= 0
+        ensures c.hits >= old(c.hits)
+    {
+        match code {
+            0 => {
+                mutate state {
+                    c.hits = old(c.hits) + 1
+                }
+            }
+            1 => {
+                mutate state {
+                    c.hits = old(c.hits) + 2
+                }
+            }
+            _ => {
+                mutate state {
+                    c.hits = old(c.hits)
+                }
+            }
+        }
+    }
+}

@@ -834,8 +834,8 @@ fn collect_body_referenced_fields(body: &[Stmt], out: &mut HashSet<(String, Stri
                     collect_body_referenced_fields(&arm.body, out);
                 }
             }
-            // A bare expression has no effect on state.
-            Stmt::Let(_) | Stmt::Return(_) | Stmt::Expr(_) => {}
+            // `Stmt::Expr` is handled above; `let`/`return` do not touch state.
+            Stmt::Let(_) | Stmt::Return(_) => {}
         }
     }
 }
@@ -844,9 +844,8 @@ fn collect_body_referenced_fields(body: &[Stmt], out: &mut HashSet<(String, Stri
 /// `mutate state`/assignment extends every open branch; a top-level `if`
 /// with a single-comparison condition splits into a "then" branch (guarded
 /// by the condition) and an "else" branch (guarded by its negation), each
-/// recursively analyzed. `match` arms that would mutate state are rejected
-/// with a specific error rather than silently dropped, since that shape
-/// isn't supported yet.
+/// recursively analyzed. A `match` splits into one branch per arm, guarded by
+/// its literal pattern (see the `Stmt::Match` arm below).
 fn process_body_stmts(
     stmts: &[Stmt],
     branches: Vec<BodyBranch>,
@@ -945,21 +944,79 @@ fn process_body_stmts(
                 branches = then_branches;
             }
             Stmt::Match(match_stmt) => {
-                let mutates = match_stmt.arms.iter().any(|arm| {
-                    arm.body.iter().any(|s| {
-                        matches!(
-                            s,
-                            Stmt::MutateState(_) | Stmt::Assign(_) | Stmt::If(_) | Stmt::Match(_)
-                        )
-                    })
-                });
-                if mutates {
-                    return Err(format!(
-                        "`match {}` has a state-mutating arm; `match` in a function body is \
-                         not yet supported when any arm mutates state",
+                // Each arm becomes its own branch. Arm `i` is taken when the scrutinee
+                // equals its literal and no earlier literal arm matched; `_` is taken
+                // when no earlier literal did. Values no arm covers take an implicit
+                // fall-through branch that mutates nothing.
+                //
+                // Earlier arms are excluded with `!=` premises. The solver drops `!=`
+                // premises (see `to_inequalities`), so an arm is verified under a weaker
+                // assumption than it could be: this can only reject a valid program,
+                // never accept an invalid one.
+                let scrutinee = linearize(&match_stmt.scrutinee, field_fn, var_fn).map_err(|e| {
+                    format!(
+                        "`match {}` scrutinee must be linear when an arm mutates state: {e}",
                         pretty(&match_stmt.scrutinee)
-                    ));
+                    )
+                })?;
+                let mut out: Vec<BodyBranch> = Vec::new();
+                let mut earlier: Vec<Constraint> = Vec::new();
+                let mut has_catch_all = false;
+                for arm in &match_stmt.arms {
+                    // `None` is the `_` catch-all, which is taken whenever no earlier arm was.
+                    let guard = match &arm.pattern {
+                        Pattern::Literal(n) => Some(Constraint(
+                            scrutinee.sub(&Linear::constant_only(*n)),
+                            Relation::Eq,
+                        )),
+                        Pattern::Wildcard => None,
+                        _ => {
+                            return Err(format!(
+                                "`match {}` with a state-mutating arm supports only integer \
+                                 literal and `_` patterns",
+                                pretty(&match_stmt.scrutinee)
+                            ))
+                        }
+                    };
+                    let mut arm_premises = earlier.clone();
+                    if let Some(g) = &guard {
+                        arm_premises.push(g.clone());
+                    }
+                    let arm_branches: Vec<BodyBranch> = branches
+                        .iter()
+                        .map(|b| {
+                            let mut p = b.extra_premises.clone();
+                            p.extend(arm_premises.iter().cloned());
+                            BodyBranch {
+                                extra_premises: p,
+                                mutations: b.mutations.clone(),
+                                assigned: b.assigned.clone(),
+                            }
+                        })
+                        .collect();
+                    out.extend(process_body_stmts(&arm.body, arm_branches, field_fn, var_fn)?);
+                    match guard {
+                        Some(Constraint(diff, _)) => {
+                            earlier.push(Constraint(diff, Relation::Ne));
+                        }
+                        None => {
+                            has_catch_all = true;
+                            break;
+                        }
+                    }
                 }
+                if !has_catch_all {
+                    out.extend(branches.iter().map(|b| {
+                        let mut p = b.extra_premises.clone();
+                        p.extend(earlier.iter().cloned());
+                        BodyBranch {
+                            extra_premises: p,
+                            mutations: b.mutations.clone(),
+                            assigned: b.assigned.clone(),
+                        }
+                    }));
+                }
+                branches = out;
             }
             // A bare expression has no effect on state.
             Stmt::Let(_) | Stmt::Return(_) | Stmt::Expr(_) => {}
