@@ -589,6 +589,7 @@ pub(crate) fn render_assign(a: &Assign) -> String {
 pub(crate) fn render_expr(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => v.clone(),
         Expr::Field { base, field } => format!("{}.{}", base, field),
         Expr::Old(inner) => render_expr(inner),
@@ -672,6 +673,7 @@ pub(crate) fn render_expr(e: &Expr) -> String {
 pub(crate) fn render_expr_doc(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => v.clone(),
         Expr::Field { base, field } => format!("{}.{}", base, field),
         Expr::Old(inner) => format!("old({})", render_expr_doc(inner)),
@@ -706,6 +708,7 @@ pub(crate) fn render_expr_doc(e: &Expr) -> String {
 fn render_inv(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => format!("self.{}", v),
         Expr::Field { field, .. } => format!("self.{}", field),
         Expr::Old(inner) => render_inv(inner),

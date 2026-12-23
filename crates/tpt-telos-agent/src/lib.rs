@@ -420,6 +420,7 @@ fn render_assign(a: &Assign) -> String {
 fn pretty(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => v.clone(),
         Expr::Field { base, field } => format!("{}.{}", base, field),
         Expr::Old(inner) => format!("old({})", pretty(inner)),

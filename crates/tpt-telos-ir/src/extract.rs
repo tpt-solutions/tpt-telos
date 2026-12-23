@@ -77,6 +77,7 @@ fn linearize(
 ) -> Result<Linear, String> {
     match expr {
         Expr::Int(n) => Ok(Linear::constant_only(*n)),
+        Expr::Bool(b) => Ok(Linear::constant_only(i64::from(*b))),
         Expr::Var(name) => Ok(Linear::var(&var_fn(name))),
         Expr::Field { base, field } => Ok(Linear::var(&field_fn(base, field))),
         Expr::Old(e) => linearize(e, &|b, f| pre_field(b, f), var_fn),
@@ -221,6 +222,7 @@ fn linearize_bounded(
 ) -> Result<Linear, String> {
     match expr {
         Expr::Int(n) => Ok(Linear::constant_only(*n)),
+        Expr::Bool(b) => Ok(Linear::constant_only(i64::from(*b))),
         Expr::Var(name) => Ok(Linear::var(&var_fn(name))),
         Expr::Field { base, field } => Ok(Linear::var(&field_fn(base, field))),
         Expr::Old(e) => linearize_bounded(
@@ -353,6 +355,8 @@ fn to_constraints_bounded(
     approximated: &mut bool,
 ) -> Result<Vec<Constraint>, String> {
     match expr {
+        Expr::Bool(true) => Ok(vec![]),
+        Expr::Bool(false) => Ok(vec![Constraint(Linear::constant_only(1), Relation::Le)]),
         Expr::Bin { op, lhs, rhs } if *op == BinOp::And => {
             let mut out = to_constraints_bounded(lhs, field_fn, var_fn, bounds, approximated)?;
             out.extend(to_constraints_bounded(
@@ -386,6 +390,7 @@ fn to_constraints_bounded_dnf(
     approximated: &mut bool,
 ) -> Result<Vec<Vec<Constraint>>, String> {
     match expr {
+        Expr::Bool(b) => Ok(bool_dnf(*b)),
         Expr::Bin { op, lhs, rhs } if *op == BinOp::Or => {
             let left = to_constraints_bounded_dnf(lhs, field_fn, var_fn, bounds, approximated)?;
             let right = to_constraints_bounded_dnf(rhs, field_fn, var_fn, bounds, approximated)?;
@@ -499,6 +504,7 @@ fn to_constraints_dnf(
     var_fn: &dyn Fn(&str) -> String,
 ) -> Result<Vec<Vec<Constraint>>, String> {
     match expr {
+        Expr::Bool(b) => Ok(bool_dnf(*b)),
         Expr::Bin { op, lhs, rhs } if *op == BinOp::Or => {
             let left = to_constraints_dnf(lhs, field_fn, var_fn)?;
             let right = to_constraints_dnf(rhs, field_fn, var_fn)?;
@@ -1066,9 +1072,20 @@ fn collect_fields(expr: &Expr, out: &mut HashSet<(String, String)>) {
     }
 }
 
+/// DNF of a boolean literal: `true` is the empty conjunction (always holds);
+/// `false` is one branch containing the unsatisfiable constraint `1 <= 0`.
+fn bool_dnf(value: bool) -> Vec<Vec<Constraint>> {
+    if value {
+        vec![vec![]]
+    } else {
+        vec![vec![Constraint(Linear::constant_only(1), Relation::Le)]]
+    }
+}
+
 fn pretty(expr: &Expr) -> String {
     match expr {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => v.clone(),
         Expr::Field { base, field } => format!("{}.{}", base, field),
         Expr::Old(e) => format!("old({})", pretty(e)),

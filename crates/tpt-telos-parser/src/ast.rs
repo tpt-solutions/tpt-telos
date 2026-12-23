@@ -390,6 +390,8 @@ pub enum AssignOp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     Int(i64),
+    /// A boolean literal: `true` or `false`.
+    Bool(bool),
     /// A bare identifier, e.g. `amount`.
     Var(String),
     /// A field access, e.g. `from.balance`.

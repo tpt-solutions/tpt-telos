@@ -140,6 +140,7 @@ fn resolve_old(e: &Expr) -> Expr {
 fn eval_post(e: &Expr, ce: &Model) -> i64 {
     match e {
         Expr::Int(n) => *n,
+        Expr::Bool(b) => i64::from(*b),
         Expr::Var(v) => ce.get(v).copied().unwrap_or(0),
         Expr::Field { base, field } => ce.get(&post_name(base, field)).copied().unwrap_or(0),
         Expr::Old(inner) => eval_pre(inner, ce),
@@ -179,6 +180,7 @@ fn eval_post(e: &Expr, ce: &Model) -> i64 {
 fn eval_pre(e: &Expr, ce: &Model) -> i64 {
     match e {
         Expr::Int(n) => *n,
+        Expr::Bool(b) => i64::from(*b),
         Expr::Var(v) => ce.get(v).copied().unwrap_or(0),
         Expr::Field { base, field } => ce.get(&pre_name(base, field)).copied().unwrap_or(0),
         Expr::Old(inner) => eval_pre(inner, ce),

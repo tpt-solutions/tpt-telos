@@ -314,6 +314,7 @@ pub(crate) fn render_assign(a: &Assign) -> String {
 pub(crate) fn render_expr(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => v.clone(),
         Expr::Field { base, field } => format!("{}.{}", base, exported(field)),
         Expr::Old(inner) => render_expr(inner),
@@ -389,6 +390,7 @@ pub(crate) fn render_expr(e: &Expr) -> String {
 fn render_inv(e: &Expr, recv: &str) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => format!("{}.{}", recv, exported(v)),
         Expr::Field { field, .. } => format!("{}.{}", recv, exported(field)),
         Expr::Old(inner) => render_inv(inner, recv),

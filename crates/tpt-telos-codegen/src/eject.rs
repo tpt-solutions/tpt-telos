@@ -129,6 +129,7 @@ fn rust_guard_expr(e: &Expr, scalar_out: Option<&str>, post: bool) -> String {
 fn rust_guard_inner(e: &Expr, scalar_out: Option<&str>, post: bool, in_old: bool) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => {
             if post && !in_old && scalar_out == Some(v.as_str()) {
                 "__ret".to_string()
@@ -267,6 +268,7 @@ fn go_guard_expr(e: &Expr, scalar_out: Option<&str>, post: bool) -> String {
 fn go_guard_inner(e: &Expr, scalar_out: Option<&str>, post: bool, in_old: bool) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => {
             if post && !in_old && scalar_out == Some(v.as_str()) {
                 "__ret".to_string()

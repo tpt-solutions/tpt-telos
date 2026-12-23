@@ -321,6 +321,7 @@ fn render_expr_py_with_old(e: &Expr, _old_fields: &[(String, String)]) -> String
             }
         }
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => (if *b { "True" } else { "False" }).to_string(),
         Expr::Var(v) => py_safe(v),
         Expr::Field { base, field } => format!("{}.{}", py_safe(base), field),
         Expr::Unary { op, expr } => match op {
@@ -339,6 +340,7 @@ fn render_expr_py_with_old(e: &Expr, _old_fields: &[(String, String)]) -> String
 fn render_expr_py(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => (if *b { "True" } else { "False" }).to_string(),
         Expr::Var(v) => py_safe(v),
         Expr::Field { base, field } => format!("{}.{}", py_safe(base), field),
         Expr::Old(inner) => render_expr_py(inner),
@@ -358,6 +360,7 @@ fn render_expr_py(e: &Expr) -> String {
 fn render_expr_py_doc(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => (if *b { "True" } else { "False" }).to_string(),
         Expr::Var(v) => v.clone(),
         Expr::Field { base, field } => format!("{}.{}", base, field),
         Expr::Old(inner) => format!("old({})", render_expr_py_doc(inner)),
@@ -409,6 +412,7 @@ fn py_bin_op(op: BinOp) -> &'static str {
 fn render_inv_py(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => (if *b { "True" } else { "False" }).to_string(),
         Expr::Var(v) => format!("self.{}", v),
         Expr::Field { field, .. } => format!("self.{}", field),
         Expr::Old(inner) => render_inv_py(inner),

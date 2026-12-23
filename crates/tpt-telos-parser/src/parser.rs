@@ -887,6 +887,14 @@ impl Parser {
                 self.advance();
                 Ok(Expr::Int(n))
             }
+            Token::KwTrue => {
+                self.advance();
+                Ok(Expr::Bool(true))
+            }
+            Token::KwFalse => {
+                self.advance();
+                Ok(Expr::Bool(false))
+            }
             Token::KwOld => {
                 self.advance();
                 self.expect(Token::LParen)?;
@@ -1034,6 +1042,7 @@ impl Parser {
 fn pretty_simple(e: &Expr) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
+        Expr::Bool(b) => b.to_string(),
         Expr::Var(v) => v.clone(),
         Expr::Field { base, field } => format!("{}.{}", base, field),
         Expr::Old(inner) => format!("old({})", pretty_simple(inner)),

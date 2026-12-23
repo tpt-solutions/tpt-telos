@@ -1,0 +1,20 @@
+// Boolean literals: `true` and `false` in invariants, requires and ensures.
+// `requires true` adds no premise and `ensures true` holds trivially, so the
+// verifier proves only the real claim, `v.level == 0`. A `false` conclusion
+// is never provable; see crates/tpt-telos-verifier/tests/booleans.rs.
+@boundary(cpu_bound)
+module Valves {
+    invariant Valve {
+        level >= 0 && true
+    }
+
+    func reset(v: Valve)
+        requires true
+        ensures v.level == 0
+        ensures true
+    {
+        mutate state {
+            v.level = 0
+        }
+    }
+}
