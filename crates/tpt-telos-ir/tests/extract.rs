@@ -529,3 +529,94 @@ fn resource_tagged_struct_params_are_tracked_the_same_way() {
         Some(&AccessMode::Read)
     );
 }
+
+// ---- aggregate lowering (Phase 14 audit) ----
+
+#[test]
+fn aggregate_sum_over_range_lowers_inside_comparison() {
+    // sum over i in 0..4 of (i) == 0+1+2+3 == 6, so `sum(...) == 6` is a constant truth.
+    let src = r#"
+        module M {
+            func f(x: Int)
+                ensures sum(forall i: Int in 0..4 { i }) == 6
+            { }
+        }
+    "#;
+    let probs = extract(&parse(src).unwrap()).unwrap();
+    let c = probs[0].conclusions.iter().find(|c| c.is_ensures).unwrap();
+    assert!(c.constraint.0.terms.is_empty());
+    assert_eq!(c.constraint.0.constant, 0);
+}
+
+#[test]
+fn aggregate_sum_over_symbolic_body_is_linear() {
+    // sum(i in 0..2) { x + i } == 2*x + 1, so `sum(...) == total` gives 2x + 1 - total == 0.
+    let src = r#"
+        module M {
+            func f(x: Int, total: Int)
+                ensures sum(forall i: Int in 0..2 { x + i }) == total
+            { }
+        }
+    "#;
+    let probs = extract(&parse(src).unwrap()).unwrap();
+    let c = probs[0].conclusions.iter().find(|c| c.is_ensures).unwrap();
+    let mut terms = c.constraint.0.terms.clone();
+    terms.sort();
+    assert_eq!(terms, vec![("total".to_string(), -1), ("x".to_string(), 2)]);
+    assert_eq!(c.constraint.0.constant, 1);
+}
+
+#[test]
+fn aggregate_count_counts_only_true_constant_predicates() {
+    // Of i in 0..5, exactly 0,1,2 satisfy i < 3, so count == 3.
+    let src = r#"
+        module M {
+            func f()
+                ensures count(forall i: Int in 0..5 { i < 3 }) == 3
+            { }
+        }
+    "#;
+    let probs = extract(&parse(src).unwrap()).unwrap();
+    let c = probs[0].conclusions.iter().find(|c| c.is_ensures).unwrap();
+    assert!(c.constraint.0.terms.is_empty());
+    assert_eq!(c.constraint.0.constant, 0);
+}
+
+#[test]
+fn aggregate_count_over_symbolic_predicate_is_rejected() {
+    let src = r#"
+        module M {
+            func f(x: Int)
+                ensures count(forall i: Int in 0..3 { x > i }) == 1
+            { }
+        }
+    "#;
+    let err = extract(&parse(src).unwrap()).unwrap_err();
+    assert!(err.contains("count"), "unexpected error: {err}");
+}
+
+#[test]
+fn aggregate_min_max_over_range_is_rejected_explicitly() {
+    let src = r#"
+        module M {
+            func f(x: Int)
+                ensures max(forall i: Int in 0..3 { i }) == 2
+            { }
+        }
+    "#;
+    let err = extract(&parse(src).unwrap()).unwrap_err();
+    assert!(err.contains("max") && err.contains("not linear"), "unexpected error: {err}");
+}
+
+#[test]
+fn aggregate_as_bare_boolean_is_rejected() {
+    let src = r#"
+        module M {
+            func f(x: Int)
+                requires sum(forall i: Int in 0..3 { i })
+            { }
+        }
+    "#;
+    let err = extract(&parse(src).unwrap()).unwrap_err();
+    assert!(err.contains("value"), "unexpected error: {err}");
+}

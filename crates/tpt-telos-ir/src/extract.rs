@@ -115,6 +115,7 @@ fn linearize(
                 _ => Err("expected arithmetic expression".into()),
             }
         }
+        Expr::Aggregate(a) => aggregate_linear(a, field_fn, var_fn),
         Expr::Index(i) => {
             if let Some(idx) = as_int(&i.index) {
                 // Constant index: treat arr[i] as a field access arr.i
@@ -324,6 +325,7 @@ fn linearize_bounded(
                 _ => Err("expected arithmetic expression".into()),
             }
         }
+        Expr::Aggregate(a) => aggregate_linear(a, field_fn, var_fn),
         Expr::Index(i) => {
             if let Some(idx) = as_int(&i.index) {
                 match &*i.receiver {
@@ -600,63 +602,104 @@ fn to_constraints_dnf(
                 Err("forall without domain is not supported in contracts".into())
             }
         }
-        Expr::Aggregate(a) => {
-            // Aggregates over ranges: sum(i in lo..hi) { body }, etc.
-            // For now, only support single-argument aggregates over a range.
-            if a.args.len() == 1 {
-                if let Expr::Forall(f) = &a.args[0] {
-                    if let Some(domain) = &f.domain {
-                        if let Expr::Range { lo, hi } = &**domain {
-                            let lo_val = eval_const_expr(lo).ok_or_else(|| {
-                                "aggregate range lower bound must be a constant".to_string()
-                            })?;
-                            let hi_val = eval_const_expr(hi).ok_or_else(|| {
-                                "aggregate range upper bound must be a constant".to_string()
-                            })?;
-                            if lo_val >= hi_val {
-                                return Ok(vec![vec![]]); // empty range
-                            }
-                            // Unroll aggregate to linear expression.
-                            let mut result = Linear::constant_only(0);
-                            let mut first = true;
-                            for i in lo_val..hi_val {
-                                let inst = instantiate_forall(f, i);
-                                let val = linearize(&inst, field_fn, var_fn)?;
-                                match a.op {
-                                    AggregateOp::Sum => {
-                                        result = if first { val } else { result.add(&val) };
-                                    }
-                                    AggregateOp::Min | AggregateOp::Max => {
-                                        // For min/max, we can't represent this as a single
-                                        // linear constraint. Fall back to error.
-                                        return Err(format!(
-                                            "{} over ranges is not yet supported in contracts",
-                                            a.op.op_name()
-                                        ));
-                                    }
-                                    AggregateOp::Count => {
-                                        result = if first {
-                                            Linear::constant_only(1)
-                                        } else {
-                                            result.add(&Linear::constant_only(1))
-                                        };
-                                    }
-                                }
-                                first = false;
-                            }
-                            // The aggregate result is used as a value in a comparison.
-                            // We need to return it as a constraint against 0.
-                            // Actually, this needs to be integrated into the comparison.
-                            // For now, return the result as a comparison with itself == result.
-                            // This is a simplification — the aggregate should be used in a comparison.
-                            return Err("aggregate result must be used in a comparison (e.g. sum(...) == value)".into());
-                        }
-                    }
-                }
-            }
-            Err("aggregate expressions are not fully supported in contracts".into())
-        }
+        // An aggregate is a value, not a proposition: it is lowered by `linearize`
+        // when it appears as an operand of a comparison (e.g. `sum(...) == total`).
+        Expr::Aggregate(a) => Err(format!(
+            "aggregate `{}(...)` is a value; use it in a comparison such as `{}(...) >= 0`",
+            a.op.op_name(),
+            a.op.op_name()
+        )),
         _ => Err("expected a boolean constraint (comparison, `&&`, or `||`)".into()),
+    }
+}
+
+/// Lower an aggregate over a constant range into a linear expression.
+///
+/// The single argument must be `forall i: T in lo..hi { body }`, which is unrolled:
+/// * `sum`   adds the linearised body for each `i`;
+/// * `count` adds 1 for each `i` whose body is a constant predicate that holds
+///   (a predicate over symbolic state cannot be counted soundly as linear, so it is
+///   rejected rather than approximated);
+/// * `min` / `max` are not linear and are rejected with an explicit error.
+fn aggregate_linear(
+    a: &AggregateExpr,
+    field_fn: &Naming,
+    var_fn: &dyn Fn(&str) -> String,
+) -> Result<Linear, String> {
+    let name = a.op.op_name();
+    let f = match a.args.as_slice() {
+        [Expr::Forall(f)] => f,
+        _ => {
+            return Err(format!(
+                "`{name}` expects a single `forall i: T in lo..hi {{ ... }}` argument"
+            ))
+        }
+    };
+    let (lo, hi) = match f.domain.as_deref() {
+        Some(Expr::Range { lo, hi }) => (lo, hi),
+        _ => return Err(format!("`{name}` requires a constant range domain `i in lo..hi`")),
+    };
+    let lo_val = eval_const_expr(lo).ok_or_else(|| {
+        format!("`{name}` range lower bound `{}` must be a constant", pretty(lo))
+    })?;
+    let hi_val = eval_const_expr(hi).ok_or_else(|| {
+        format!("`{name}` range upper bound `{}` must be a constant", pretty(hi))
+    })?;
+
+    let mut total = Linear::constant_only(0);
+    for i in lo_val..hi_val {
+        let inst = instantiate_forall(f, i);
+        match a.op {
+            AggregateOp::Sum => total = total.add(&linearize(&inst, field_fn, var_fn)?),
+            AggregateOp::Count => match eval_const_bool(&inst) {
+                Some(true) => total = total.add(&Linear::constant_only(1)),
+                Some(false) => {}
+                None => {
+                    return Err(format!(
+                        "`count` over a non-constant predicate `{}` is not supported in contracts",
+                        pretty(&inst)
+                    ))
+                }
+            },
+            AggregateOp::Min | AggregateOp::Max => {
+                return Err(format!(
+                    "`{name}` over a range is not linear and is not supported in contracts"
+                ))
+            }
+        }
+    }
+    Ok(total)
+}
+
+/// Evaluate a predicate built only from integer constants. Returns `None` if any
+/// operand is non-constant or the operator is not a comparison / boolean connective.
+fn eval_const_bool(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::Bool(b) => Some(*b),
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => Some(eval_const_bool(lhs)? && eval_const_bool(rhs)?),
+        Expr::Bin {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+        } => Some(eval_const_bool(lhs)? || eval_const_bool(rhs)?),
+        Expr::Bin { op, lhs, rhs } => {
+            let l = eval_const_expr(lhs)?;
+            let r = eval_const_expr(rhs)?;
+            match op {
+                BinOp::Eq => Some(l == r),
+                BinOp::Ne => Some(l != r),
+                BinOp::Lt => Some(l < r),
+                BinOp::Le => Some(l <= r),
+                BinOp::Gt => Some(l > r),
+                BinOp::Ge => Some(l >= r),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
