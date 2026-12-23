@@ -15,7 +15,10 @@
 pub mod analysis;
 
 use std::collections::HashMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use serde_json::{json, Value};
 
@@ -25,9 +28,24 @@ pub use analysis::{
     Location, QuickFix, SymKind, Symbol, SymbolIndex,
 };
 
-/// The language server state: open documents and lifecycle flags.
+/// Upper bound on `.telos` files indexed from the workspace, so a very large tree cannot
+/// exhaust memory. Files beyond the bound are not indexed (open documents always are).
+pub const MAX_INDEXED_FILES: usize = 5_000;
+
+/// Message from the background workspace scanner to the server.
+enum IndexMsg {
+    File(PathBuf, String),
+    Done,
+}
+
+/// The language server state: open documents, the workspace index, and lifecycle flags.
 pub struct Server {
     documents: HashMap<String, String>,
+    /// `.telos` files discovered on disk under the workspace root, keyed by path. An open
+    /// document with the same path takes precedence over the on-disk copy.
+    workspace_files: BTreeMap<PathBuf, String>,
+    /// Channel from the background indexer, while a scan is still running.
+    indexer: Option<Receiver<IndexMsg>>,
     shutdown: bool,
     exit: bool,
 }
@@ -52,9 +70,97 @@ impl Server {
     pub fn new() -> Self {
         Server {
             documents: HashMap::new(),
+            workspace_files: BTreeMap::new(),
+            indexer: None,
             shutdown: false,
             exit: false,
         }
+    }
+
+    /// Start indexing every `.telos` file under `root` on a background thread.
+    ///
+    /// Results are merged into the index as the server handles later messages (see
+    /// [`Server::handle`]). Use [`Server::wait_for_index`] to block until the scan has
+    /// finished, for example in tests.
+    pub fn start_indexing(&mut self, root: PathBuf) {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut stack = vec![root];
+            let mut count = 0usize;
+            'walk: while let Some(dir) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Ok(file_type) = entry.file_type() else {
+                        continue;
+                    };
+                    if file_type.is_dir() {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        // Hidden directories, build output and vendored code are not sources.
+                        if name.starts_with('.')
+                            || matches!(name.as_ref(), "target" | "node_modules")
+                        {
+                            continue;
+                        }
+                        stack.push(path);
+                    } else if file_type.is_file() && is_telos_file(&path) {
+                        if count >= MAX_INDEXED_FILES {
+                            break 'walk;
+                        }
+                        if let Ok(text) = std::fs::read_to_string(&path) {
+                            count += 1;
+                            if tx.send(IndexMsg::File(path, text)).is_err() {
+                                return; // the server was dropped
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(IndexMsg::Done);
+        });
+        self.indexer = Some(rx);
+    }
+
+    /// Merge any results the background indexer has produced so far, without blocking.
+    fn drain_index(&mut self) {
+        let Some(rx) = self.indexer.take() else {
+            return;
+        };
+        loop {
+            match rx.try_recv() {
+                Ok(IndexMsg::File(path, text)) => {
+                    self.workspace_files.insert(path, text);
+                }
+                Ok(IndexMsg::Done) | Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {
+                    self.indexer = Some(rx);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Block until the background workspace scan has finished and merge all its results.
+    pub fn wait_for_index(&mut self) {
+        let Some(rx) = self.indexer.take() else {
+            return;
+        };
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                IndexMsg::File(path, text) => {
+                    self.workspace_files.insert(path, text);
+                }
+                IndexMsg::Done => break,
+            }
+        }
+    }
+
+    /// Number of `.telos` files in the workspace index (on-disk files only).
+    pub fn indexed_file_count(&self) -> usize {
+        self.workspace_files.len()
     }
 
     /// Whether the client has requested the server to exit.
@@ -113,27 +219,98 @@ impl Server {
     /// assert_eq!(responses[0]["method"], "textDocument/publishDiagnostics");
     /// ```
     pub fn handle(&mut self, msg: &Value) -> Vec<Value> {
+        self.drain_index();
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let id = msg.get("id").cloned();
 
+        // A response to a request we sent (for example to `client/registerCapability`)
+        // carries no method. It needs no reply.
+        if method.is_empty() && msg.get("id").is_some() {
+            return vec![];
+        }
+
         match method {
-            "initialize" => vec![response(
-                id,
-                json!({
-                    "capabilities": {
-                        "textDocumentSync": 1,
-                        "hoverProvider": true,
-                        "codeActionProvider": true,
-                        "documentFormattingProvider": true,
-                        "definitionProvider": true,
-                        "referencesProvider": true,
-                        "completionProvider": { "triggerCharacters": [".", "("] },
-                        "inlayHintProvider": true
-                    },
-                    "serverInfo": { "name": "telos-lsp", "version": env!("CARGO_PKG_VERSION") }
-                }),
-            )],
-            "initialized" => vec![],
+            "initialize" => {
+                if let Some(root) = workspace_root(&msg["params"]) {
+                    self.start_indexing(root);
+                }
+                vec![response(
+                    id,
+                    json!({
+                        "capabilities": {
+                            "textDocumentSync": 1,
+                            "hoverProvider": true,
+                            "codeActionProvider": true,
+                            "documentFormattingProvider": true,
+                            "definitionProvider": true,
+                            "referencesProvider": true,
+                            "workspaceSymbolProvider": true,
+                            "completionProvider": { "triggerCharacters": [".", "("] },
+                            "inlayHintProvider": true
+                        },
+                        "serverInfo": { "name": "telos-lsp", "version": env!("CARGO_PKG_VERSION") }
+                    }),
+                )]
+            }
+            "initialized" => {
+                // Ask the client to report changes to `.telos` files on disk, so the
+                // workspace index stays current without a restart.
+                vec![json!({
+                    "jsonrpc": "2.0",
+                    "id": "telos-register-watchers",
+                    "method": "client/registerCapability",
+                    "params": {
+                        "registrations": [{
+                            "id": "telos-watch-files",
+                            "method": "workspace/didChangeWatchedFiles",
+                            "registerOptions": {
+                                "watchers": [{ "globPattern": "**/*.telos" }]
+                            }
+                        }]
+                    }
+                })]
+            }
+            "workspace/didChangeWatchedFiles" => {
+                for change in msg["params"]["changes"].as_array().into_iter().flatten() {
+                    let Some(path) = change["uri"].as_str().and_then(uri_to_path) else {
+                        continue;
+                    };
+                    // 3 = Deleted; 1 = Created and 2 = Changed both re-read the file.
+                    if change["type"].as_u64() == Some(3) {
+                        self.workspace_files.remove(&path);
+                    } else if is_telos_file(&path) {
+                        if let Ok(text) = std::fs::read_to_string(&path) {
+                            self.workspace_files.insert(path, text);
+                        }
+                    }
+                }
+                vec![]
+            }
+            "workspace/symbol" => {
+                let query = msg["params"]["query"].as_str().unwrap_or("").to_lowercase();
+                let docs = self.index_docs();
+                let idx = build_index(&docs);
+                let symbols = idx
+                    .symbols
+                    .iter()
+                    .filter(|s| !matches!(s.kind, SymKind::Param))
+                    .filter(|s| s.name.to_lowercase().contains(&query))
+                    .map(|s| {
+                        json!({
+                            "name": s.name,
+                            "kind": lsp_symbol_kind(s.kind),
+                            "location": {
+                                "uri": s.uri,
+                                "range": {
+                                    "start": { "line": s.line, "character": s.character },
+                                    "end": { "line": s.line, "character": s.end_character }
+                                }
+                            }
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                vec![response(id, json!(symbols))]
+            }
             "shutdown" => {
                 self.shutdown = true;
                 vec![response(id, Value::Null)]
@@ -366,13 +543,114 @@ impl Server {
         publish_diagnostics(uri, &diags)
     }
 
-    /// Snapshot of all open documents as `(uri, text)` pairs, for the workspace
-    /// symbol index.
+    /// Snapshot of the workspace as `(uri, text)` pairs, for the symbol index: every
+    /// indexed on-disk `.telos` file, plus every open document. An open document replaces
+    /// the on-disk copy of the same file, so unsaved edits are what gets indexed.
     fn index_docs(&self) -> Vec<(String, String)> {
-        self.documents
+        let open_paths: HashSet<PathBuf> = self
+            .documents
+            .keys()
+            .filter_map(|u| uri_to_path(u))
+            .collect();
+        let mut docs: Vec<(String, String)> = self
+            .workspace_files
             .iter()
-            .map(|(u, t)| (u.clone(), t.clone()))
-            .collect()
+            .filter(|(path, _)| !open_paths.contains(*path))
+            .map(|(path, text)| (path_to_uri(path), text.clone()))
+            .collect();
+        docs.extend(self.documents.iter().map(|(u, t)| (u.clone(), t.clone())));
+        docs
+    }
+}
+
+/// True for a path with the `.telos` extension.
+fn is_telos_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "telos")
+}
+
+/// The workspace root from `initialize` params: `rootUri`, then the first workspace folder,
+/// then the legacy `rootPath`.
+fn workspace_root(params: &Value) -> Option<PathBuf> {
+    let uri = params.get("rootUri").and_then(Value::as_str).or_else(|| {
+        params
+            .pointer("/workspaceFolders/0/uri")
+            .and_then(Value::as_str)
+    });
+    match uri {
+        Some(u) => uri_to_path(u),
+        None => params
+            .get("rootPath")
+            .and_then(Value::as_str)
+            .map(PathBuf::from),
+    }
+}
+
+/// Convert a `file://` URI to a local path, decoding percent-escapes. Returns `None` for
+/// other schemes (such as `untitled:`).
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let decoded = percent_decode(rest);
+    // Windows URIs look like `file:///d:/dir`: drop the slash before the drive letter.
+    let bytes = decoded.as_bytes();
+    let trimmed = if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        &decoded[1..]
+    } else {
+        &decoded[..]
+    };
+    Some(PathBuf::from(trimmed))
+}
+
+/// Convert a local path to a `file://` URI, percent-encoding everything outside the
+/// unreserved set and `/`. This matches how editors encode paths, such as `d%3A`.
+fn path_to_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file://");
+    if !raw.starts_with('/') {
+        out.push('/');
+    }
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(b as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Decode `%XX` escapes in a URI component. Invalid escapes are kept literally.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// LSP `SymbolKind` code for an indexed symbol.
+fn lsp_symbol_kind(kind: SymKind) -> u8 {
+    match kind {
+        SymKind::Func => 12,      // Function
+        SymKind::Invariant => 11, // Interface
+        SymKind::Struct => 23,    // Struct
+        SymKind::Enum => 10,      // Enum
+        SymKind::Param => 13,     // Variable
     }
 }
 
