@@ -525,3 +525,27 @@ fn verify_quota_passes() {
         "expected success summary:\n{stdout}"
     );
 }
+
+#[test]
+fn go_enum_fixture_generates_tagged_unions_that_compile() {
+    // Enums are emitted as Go tagged unions; `--check` compiles the generated Go.
+    let dir = std::env::temp_dir().join(format!("telos_cli_go_enum_{}", std::process::id()));
+    let (ok, stdout, stderr) = run(&[
+        "project",
+        "../../examples/go_enum.telos",
+        "--out-dir",
+        dir.to_str().unwrap(),
+        "--check",
+    ]);
+    assert!(ok, "project --check should succeed:\n{stdout}\n{stderr}");
+    let go = std::fs::read_to_string(dir.join("go/service.go")).expect("service.go");
+    assert!(
+        go.contains("type EventKind int"),
+        "missing discriminant:\n{go}"
+    );
+    assert!(
+        go.contains("type EventDisconnected struct{}"),
+        "missing unit variant:\n{go}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

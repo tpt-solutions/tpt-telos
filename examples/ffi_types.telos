@@ -1,0 +1,54 @@
+// FFI boundary types (Phase 19): `Float64` scalars and fields, and a struct nested inside
+// another struct. Each float crosses the C ABI as its IEEE-754 bit pattern, and nested
+// fields are flattened one cell per leaf (`acct.rate.percent` becomes `acct_rate_percent`).
+// Checked by `telos project examples/ffi_types.telos --check`; see
+// crates/tpt-telos-codegen/tests/ffi_types.rs.
+
+@boundary(cpu_bound)
+module Pricing {
+    struct Rate {
+        percent: Float64
+    }
+
+    struct Account {
+        balance: Int
+        rate: Rate
+    }
+
+    // Writes the integer balance, so the whole account is passed by pointer.
+    func credit(acct: Account, amount: PositiveInt)
+        requires acct.balance >= 0
+        ensures acct.balance == old(acct.balance) + amount
+    {
+        mutate state {
+            acct.balance += amount
+        }
+    }
+
+    // Reads the account and a float factor, and writes nothing, so the account is passed
+    // by value. The explicit empty body keeps the synthesiser from adding a write.
+    func quote(acct: Account, factor: Float64)
+        requires acct.balance >= 0
+    {
+    }
+}
+
+@boundary(network_io)
+module Billing {
+    struct Tariff {
+        percent: Float64
+    }
+
+    struct Invoice {
+        total: Int
+        tariff: Tariff
+    }
+
+    func bill(inv: Invoice, rate: Float64)
+        ensures inv.total == old(inv.total)
+    {
+        mutate state {
+            inv.total = old(inv.total)
+        }
+    }
+}

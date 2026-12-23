@@ -991,8 +991,12 @@ fn collect_verify_output(
         // Sorted so the output does not depend on HashMap iteration order.
         let mut sorted: Vec<&tpt_telos_verifier::CheckResult> = result.checks.iter().collect();
         sorted.sort_by(|a, b| {
-            (a.location, a.or_group, a.or_branch, &a.description)
-                .cmp(&(b.location, b.or_group, b.or_branch, &b.description))
+            (a.location, a.or_group, a.or_branch, &a.description).cmp(&(
+                b.location,
+                b.or_group,
+                b.or_branch,
+                &b.description,
+            ))
         });
         let checks: Vec<JsonCheck> = sorted
             .iter()
@@ -1010,10 +1014,14 @@ fn collect_verify_output(
             })
             .collect();
         // Group verdicts with the branch rule.
-        let mut by_group: std::collections::BTreeMap<
-            usize,
-            (String, Option<(usize, usize)>, std::collections::BTreeMap<usize, bool>),
-        > = std::collections::BTreeMap::new();
+        // (description, first location, branch index -> verdict) per or-group.
+        type GroupEntry = (
+            String,
+            Option<(usize, usize)>,
+            std::collections::BTreeMap<usize, bool>,
+        );
+        let mut by_group: std::collections::BTreeMap<usize, GroupEntry> =
+            std::collections::BTreeMap::new();
         for c in &sorted {
             if let Some(g) = c.or_group {
                 let entry = by_group.entry(g).or_insert_with(|| {

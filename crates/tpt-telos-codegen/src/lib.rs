@@ -48,7 +48,6 @@ pub(crate) enum InputParam {
         name: String,
         ty: String,
         mutated: bool,
-        fields: Vec<String>,
     },
 }
 
@@ -107,23 +106,16 @@ pub(crate) fn analyze_func(f: &Func, stmts: &[Stmt], types: &TypeFields) -> Func
             continue; // produced as the return value, not an input
         }
         let ty = p.ty.name();
-        let struct_fields: Vec<String> = types
-            .get(ty)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        if struct_fields.is_empty() {
-            inputs.push(InputParam::Scalar {
-                name: p.name.clone(),
-            });
-        } else {
+        let is_struct = types.get(ty).is_some_and(|fields| !fields.is_empty());
+        if is_struct {
             inputs.push(InputParam::Struct {
                 name: p.name.clone(),
                 ty: ty.to_string(),
                 mutated: mutated.contains(&p.name),
-                fields: struct_fields.into_iter().collect(),
+            });
+        } else {
+            inputs.push(InputParam::Scalar {
+                name: p.name.clone(),
             });
         }
     }
@@ -394,7 +386,12 @@ pub(crate) fn render_func(f: &Func, stmts: &[Stmt], types: &TypeFields) -> Strin
     for input in &analysis.inputs {
         match input {
             InputParam::Scalar { name } => {
-                params.push(format!("{}: i64", name));
+                // A `Float64` parameter keeps its float type; every other scalar is an `i64`.
+                let rust_ty = match f.params.iter().find(|p| &p.name == name).map(|p| &p.ty) {
+                    Some(Type::Named(n)) if n == "Float64" => "f64",
+                    _ => "i64",
+                };
+                params.push(format!("{}: {}", name, rust_ty));
             }
             InputParam::Struct {
                 name, ty, mutated, ..
@@ -438,11 +435,17 @@ pub(crate) fn render_func(f: &Func, stmts: &[Stmt], types: &TypeFields) -> Strin
             }
             Stmt::Expr(e) => {
                 if tail.is_some() && std::ptr::eq(stmt, stmts.last().unwrap()) {
-                    out.push_str(&format!("    return {};
-", render_expr(e)));
+                    out.push_str(&format!(
+                        "    return {};
+",
+                        render_expr(e)
+                    ));
                 } else {
-                    out.push_str(&format!("    {};
-", render_expr(e)));
+                    out.push_str(&format!(
+                        "    {};
+",
+                        render_expr(e)
+                    ));
                 }
             }
             Stmt::Assign(a) => {
@@ -1184,11 +1187,19 @@ mod tests {
         let src = "module M { invariant Bucket { tokens >= 0 }             func consume(mut b: Bucket, cost: i64) -> i64 requires cost <= b.tokens {             mutate state { b.tokens = old(b.tokens) - cost; } b.tokens } }";
         let modules = tpt_telos_parser::parse(src).unwrap();
         let rust = generate_program(&modules, &[]);
-        assert!(rust.contains("pub fn consume(b: &mut Bucket, cost: i64) -> i64"), "{rust}");
+        assert!(
+            rust.contains("pub fn consume(b: &mut Bucket, cost: i64) -> i64"),
+            "{rust}"
+        );
         assert!(rust.contains("return b.tokens;"), "{rust}");
-        assert!(!rust.contains("
+        assert!(
+            !rust.contains(
+                "
     b.tokens;
-"), "bare trailing statement remains: {rust}");
+"
+            ),
+            "bare trailing statement remains: {rust}"
+        );
     }
 
     #[test]

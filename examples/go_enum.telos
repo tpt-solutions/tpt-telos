@@ -1,0 +1,19 @@
+// Enums in the Go backend: each enum becomes a tagged union (a `Kind` discriminant, one
+// struct per variant, and a wrapper with one field per variant). Routed to Go by
+// `network_io`. Checked by `telos project examples/go_enum.telos --check`.
+@boundary(network_io)
+module Gateway {
+    enum Event {
+        Connected { session: Int }
+        Disconnected
+    }
+
+    invariant Session {
+        id >= 0
+    }
+
+    func touch(s: Session)
+        ensures s.id >= 0
+    {
+    }
+}

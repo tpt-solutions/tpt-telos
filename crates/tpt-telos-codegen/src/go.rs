@@ -36,6 +36,61 @@ pub(crate) fn exported(name: &str) -> String {
     }
 }
 
+/// Render an enum as a Go tagged union.
+///
+/// For `enum Shape { Circle { radius: Int }, Empty }` this emits:
+/// * `ShapeKind`, an `int` discriminant with one constant per variant (`ShapeKindCircle`,
+///   `ShapeKindEmpty`);
+/// * one struct per variant holding its payload (`ShapeCircle { Radius int64 }`, and an
+///   empty `ShapeEmpty struct{}` for a unit variant);
+/// * `Shape`, whose `Kind` field names the active variant and whose per-variant field
+///   holds that variant's payload. Only the field selected by `Kind` is meaningful.
+fn render_enum_go(ed: &EnumDef) -> String {
+    let name = &ed.name;
+    let mut out =
+        format!("// {name}Kind is the discriminant of {name}.\ntype {name}Kind int\n\nconst (\n");
+    for (i, v) in ed.variants.iter().enumerate() {
+        let konst = format!("{name}Kind{}", exported(&v.name));
+        if i == 0 {
+            out.push_str(&format!("\t{konst} {name}Kind = iota\n"));
+        } else {
+            out.push_str(&format!("\t{konst}\n"));
+        }
+    }
+    out.push_str(")\n\n");
+
+    for v in &ed.variants {
+        if v.fields.is_empty() {
+            // gofmt's canonical spelling of an empty struct.
+            out.push_str(&format!("type {name}{} struct{{}}\n\n", exported(&v.name)));
+            continue;
+        }
+        out.push_str(&format!("type {name}{} struct {{\n", exported(&v.name)));
+        for f in &v.fields {
+            out.push_str(&format!(
+                "\t{} {}\n",
+                exported(&f.name),
+                render_type_go(&f.ty)
+            ));
+        }
+        out.push_str("}\n\n");
+    }
+
+    out.push_str(&format!(
+        "// {name} is a tagged union: Kind selects the active variant.\ntype {name} struct {{\n"
+    ));
+    out.push_str(&format!("\tKind {name}Kind\n"));
+    for v in &ed.variants {
+        out.push_str(&format!(
+            "\t{} {name}{}\n",
+            exported(&v.name),
+            exported(&v.name)
+        ));
+    }
+    out.push_str("}\n\n");
+    out
+}
+
 /// A short, lower-cased receiver name for a struct type (`Account` -> `a`).
 fn receiver(ty: &str) -> String {
     ty.chars()
@@ -45,6 +100,9 @@ fn receiver(ty: &str) -> String {
 }
 
 /// Generate a complete Go package source for the given (Go-routed) modules.
+/// Generate the Go package for `modules`. Each struct type is emitted once, even when
+/// several modules share it. Structs owned by Rust-routed modules are declared by the FFI
+/// bridge (`ffi.go`), not here.
 pub fn generate_go_package(
     modules: &[&Module],
     bodies: &HashMap<String, Vec<Stmt>>,
@@ -60,8 +118,9 @@ pub fn generate_go_package(
         collect_types(m, &mut struct_types);
     }
 
+    let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
     for m in modules {
-        out.push_str(&generate_module(m, bodies, &struct_types));
+        out.push_str(&generate_module(m, bodies, &struct_types, &mut emitted));
         out.push('\n');
     }
 
@@ -82,6 +141,7 @@ fn generate_module(
     module: &Module,
     bodies: &HashMap<String, Vec<Stmt>>,
     types: &TypeFields,
+    emitted: &mut std::collections::HashSet<String>,
 ) -> String {
     let route = tpt_telos_router::route(&module.attributes);
     let is_persistent = route.storage == tpt_telos_router::StorageClass::Persistent;
@@ -102,7 +162,8 @@ fn generate_module(
         types.iter().collect();
     tys.sort_by(|a, b| a.0.cmp(b.0));
     for (ty, fields) in tys {
-        if fields.is_empty() {
+        // A struct shared by several modules is declared once, in the first one that emits it.
+        if fields.is_empty() || !emitted.insert(ty.clone()) {
             continue;
         }
         out.push_str(&format!("type {} struct {{\n", ty));
@@ -119,6 +180,13 @@ fn generate_module(
             }
         }
         out.push_str("}\n\n");
+    }
+
+    // Enums as tagged unions (unit and payload-carrying variants alike).
+    for item in &module.items {
+        if let Item::Enum(ed) = item {
+            out.push_str(&render_enum_go(ed));
+        }
     }
 
     // Invariants as methods.
@@ -193,7 +261,13 @@ pub(crate) fn render_func_named(
     let mut params = Vec::new();
     for input in &analysis.inputs {
         match input {
-            InputParam::Scalar { name } => params.push(format!("{} int64", name)),
+            InputParam::Scalar { name } => {
+                let go_ty = match f.params.iter().find(|p| &p.name == name).map(|p| &p.ty) {
+                    Some(Type::Named(n)) if n == "Float64" => "float64",
+                    _ => "int64",
+                };
+                params.push(format!("{} {}", name, go_ty));
+            }
             InputParam::Struct {
                 name, ty, mutated, ..
             } => {
@@ -521,5 +595,39 @@ fn render_go_pattern(p: &Pattern) -> String {
             }
         }
         Pattern::Wildcard => "_".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod enum_tests {
+    use super::*;
+
+    fn enum_of(src: &str) -> EnumDef {
+        let modules = tpt_telos_parser::parse(src).unwrap();
+        match &modules[0].items[0] {
+            Item::Enum(e) => e.clone(),
+            other => panic!("expected an enum, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn payload_and_unit_variants_render_as_tagged_union() {
+        let ed = enum_of("module M { enum Event { Connected { session: Int } Disconnected } }");
+        let go = render_enum_go(&ed);
+        // Discriminant with one constant per variant, the first using iota.
+        assert!(go.contains("type EventKind int"), "{go}");
+        assert!(go.contains("EventKindConnected EventKind = iota"), "{go}");
+        assert!(go.contains("\tEventKindDisconnected\n"), "{go}");
+        // Payload struct, and an empty struct for the unit variant.
+        assert!(
+            go.contains("type EventConnected struct {\n\tSession int64\n}"),
+            "{go}"
+        );
+        assert!(go.contains("type EventDisconnected struct{}"), "{go}");
+        // Tagged wrapper: a Kind plus one field per variant.
+        assert!(
+            go.contains("type Event struct {\n\tKind EventKind\n\tConnected EventConnected\n\tDisconnected EventDisconnected\n}"),
+            "{go}"
+        );
     }
 }
