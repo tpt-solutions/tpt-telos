@@ -97,16 +97,16 @@ handled internally by the IR layer's interval bounding.
 ## `telos-prove` — standalone contradiction-checking CLI
 
 For callers who have constraint groups but no `.telos` source and don't want a
-library dependency, `tpt-telos-sdk` ships a `telos-prove` binary (auto-discovered
-from `src/bin/telos-prove.rs`). It reads named constraint groups as JSON (from a
-file argument or stdin) and reports pairwise/joint contradictions via the
-self-contained FM solver.
+library dependency, use the `telos-prove` binary from the standalone
+[`tpt-telos-prove`](../tpt-telos-prove/README.md) crate (`cargo install tpt-telos-prove`). It
+depends only on the solver core, not on this SDK. It reads named constraint groups as JSON (from a
+file argument or stdin) and reports pairwise/joint contradictions via the self-contained FM solver.
 
 ```bash
 # JSON from a file (top-level array of groups, or { "groups": [...] })
-telos-prove tests/fixtures/contradiction.json
-telos-prove --json tests/fixtures/contradiction.json   # machine-readable
-telos-prove --strict tests/fixtures/consistent.json    # non-zero exit on any conflict/undecided
+telos-prove crates/tpt-telos-prove/tests/fixtures/contradiction.json
+telos-prove --json crates/tpt-telos-prove/tests/fixtures/contradiction.json   # machine-readable
+telos-prove --strict crates/tpt-telos-prove/tests/fixtures/consistent.json    # non-zero exit on any conflict/undecided
 # or pipe JSON on stdin
 echo '[{ "label": "low", "constraints": [{ "linear": { "terms": [["x", 1]], "constant": 0 }, "relation": "<=" }] },
        { "label": "high", "constraints": [{ "linear": { "terms": [["x", 1]], "constant": -1 }, "relation": ">=" }] }]' \

@@ -27,7 +27,7 @@ use tpt_telos_verifier::CheckResult;
 ///
 /// let src = r#"
 ///     module M {
-///         func f(c: Counter) ensures c.v == 0 ensures c.v == 1 ;
+///         func f(c: Counter) ensures c.v == 0 ;
 ///     }
 /// "#;
 /// let modules = parse(src).unwrap();

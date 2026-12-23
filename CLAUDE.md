@@ -107,7 +107,8 @@ Eleven crates under `crates/` (currently version **0.2.0**, see `Cargo.toml` `[w
   Wraps the six crates above into one-call pipeline entry points (`compile`/`compile_static`),
    a counterexample -> hint formatter (`format_hint`/`format_outcome_hints`), a generic
    `.telos`-source-independent [`check_contradictions`] entry point over just the solver core
-   (plus a hand-rolled JSON reader and the `telos-prove` standalone binary for callers who want
+   (plus a hand-rolled JSON reader; the `telos-prove` standalone binary now lives in the separate
+   `tpt-telos-prove` crate, for callers who want
    to contradiction-check named constraint groups without a library dependency), and a build step
     (`compile_project`/`compile_project_tempdir`) that reads back compiled artifact bytes. See
     `crates/tpt-telos-sdk/README.md`.

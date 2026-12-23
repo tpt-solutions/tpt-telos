@@ -1,4 +1,4 @@
-//! Integration tests for the `telos-prove` binary.
+//! Integration tests for the `telos-prove` binary (this crate).
 //!
 //! Drives the compiled binary (`CARGO_BIN_EXE_telos-prove`) for the
 //! contradiction-checking CLI, covering success, contradiction, self-unsat,
