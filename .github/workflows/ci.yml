@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
-    branches: [main]
+    branches: [master]
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,7 +44,7 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-llvm-cov
-        uses: taiki197/install-action@cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
       # Generate an lcov report (uploaded as an artifact) and fail the build if
       # overall line coverage drops below the agreed threshold.
       #
