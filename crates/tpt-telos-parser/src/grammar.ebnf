@@ -63,13 +63,18 @@ PARTIAL / LIMITED:
   Quantifier verification forall is parsed and codegen'd to runtime checks; no formal verification
   Modular verification    Call/MethodCall resolved via callee ensures substitution
   Array/slice contracts   Constant-index access (arr[0]) in contracts; symbolic indices rejected
+  Array length contracts  `arr.len()` on a fixed-size [T; N] (parameter or struct field) lowers to N;
+                              `len()` on a slice [T] is rejected (its length is not static)
+  Boolean literals        `true` / `false` as propositions in requires/ensures/invariants and
+                              `match`/`if` contracts; `false` is an unsatisfiable premise/conclusion
+  Match with mutation     `match` in a function body whose arms mutate state: each arm is a branch
+                              under its literal guard (integer literal and `_` patterns only)
 
 UNSUPPORTED (parse error or silent drop):
-  Strings / booleans      no string expression type or bool literal type; a string *literal*
-                              exists only as an attribute argument (e.g. `@resource(class = "...")`),
-                              not as a value in requires/ensures/statements/expressions
+  Strings                 no string expression type; a string *literal* exists only as an
+                              attribute argument (e.g. `@resource(class = "...")`), not as a value
+                              in requires/ensures/statements/expressions
   Symbolic array indices  non-constant index in contracts rejected
-  Array length invariants  arrays parsed ([T; N]) but no IR length/index constraint extraction
   Cross-module refs       invariant types resolve across modules (global invariant lookup works)
                                 but no explicit cross-module type reference syntax
 
@@ -206,6 +211,7 @@ postfix        ::= primary
                  | postfix "?"                     // try / error propagation
 
 primary        ::= INT
+                 | "true" | "false"                // boolean literals (lowered to 1/0 in arithmetic)
                  | "old" "(" expr ")"
                  | IDENT [ "." IDENT ]             // var or field path
                  | "(" expr ")"

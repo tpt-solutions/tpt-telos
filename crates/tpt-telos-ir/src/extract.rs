@@ -637,13 +637,23 @@ fn aggregate_linear(
     };
     let (lo, hi) = match f.domain.as_deref() {
         Some(Expr::Range { lo, hi }) => (lo, hi),
-        _ => return Err(format!("`{name}` requires a constant range domain `i in lo..hi`")),
+        _ => {
+            return Err(format!(
+                "`{name}` requires a constant range domain `i in lo..hi`"
+            ))
+        }
     };
     let lo_val = eval_const_expr(lo).ok_or_else(|| {
-        format!("`{name}` range lower bound `{}` must be a constant", pretty(lo))
+        format!(
+            "`{name}` range lower bound `{}` must be a constant",
+            pretty(lo)
+        )
     })?;
     let hi_val = eval_const_expr(hi).ok_or_else(|| {
-        format!("`{name}` range upper bound `{}` must be a constant", pretty(hi))
+        format!(
+            "`{name}` range upper bound `{}` must be a constant",
+            pretty(hi)
+        )
     })?;
 
     let mut total = Linear::constant_only(0);
@@ -996,12 +1006,13 @@ fn process_body_stmts(
                 // premises (see `to_inequalities`), so an arm is verified under a weaker
                 // assumption than it could be: this can only reject a valid program,
                 // never accept an invalid one.
-                let scrutinee = linearize(&match_stmt.scrutinee, field_fn, var_fn).map_err(|e| {
-                    format!(
-                        "`match {}` scrutinee must be linear when an arm mutates state: {e}",
-                        pretty(&match_stmt.scrutinee)
-                    )
-                })?;
+                let scrutinee =
+                    linearize(&match_stmt.scrutinee, field_fn, var_fn).map_err(|e| {
+                        format!(
+                            "`match {}` scrutinee must be linear when an arm mutates state: {e}",
+                            pretty(&match_stmt.scrutinee)
+                        )
+                    })?;
                 let mut out: Vec<BodyBranch> = Vec::new();
                 let mut earlier: Vec<Constraint> = Vec::new();
                 let mut has_catch_all = false;
@@ -1037,7 +1048,12 @@ fn process_body_stmts(
                             }
                         })
                         .collect();
-                    out.extend(process_body_stmts(&arm.body, arm_branches, field_fn, var_fn)?);
+                    out.extend(process_body_stmts(
+                        &arm.body,
+                        arm_branches,
+                        field_fn,
+                        var_fn,
+                    )?);
                     match guard {
                         Some(Constraint(diff, _)) => {
                             earlier.push(Constraint(diff, Relation::Ne));
@@ -1282,7 +1298,147 @@ fn pretty(expr: &Expr) -> String {
 /// // Conclusions include the ensures clause and the exit invariant.
 /// assert!(!problems[0].conclusions.is_empty());
 /// ```
+/// Resolve `x.len()` in function contracts to the declared length of the fixed-size
+/// array `x`, so `arr.len() == N` lowers to an ordinary comparison against a constant.
+///
+/// `x` is either a parameter typed `[T; N]` or a field of a parameter whose struct
+/// declares the field as `[T; N]` (`p.payload.len()`). The length of a slice `[T]`
+/// is not known statically, so `len()` on it is rejected rather than guessed.
+fn resolve_array_lengths(modules: &[Module]) -> Result<Vec<Module>, String> {
+    let struct_fields: HashMap<String, Vec<FieldDef>> = modules
+        .iter()
+        .flat_map(|m| m.items.iter())
+        .filter_map(|item| match item {
+            Item::Struct(s) => Some((s.name.clone(), s.fields.clone())),
+            _ => None,
+        })
+        .collect();
+
+    let mut out = modules.to_vec();
+    for module in &mut out {
+        for item in &mut module.items {
+            let Item::Func(f) = item else { continue };
+            let mut lengths: HashMap<String, usize> = HashMap::new();
+            for p in &f.params {
+                match &p.ty {
+                    Type::Array(_, n) => {
+                        lengths.insert(p.name.clone(), *n);
+                    }
+                    Type::Named(sname) => {
+                        for fd in struct_fields.get(sname).into_iter().flatten() {
+                            if let Type::Array(_, n) = &fd.ty {
+                                lengths.insert(format!("{}.{}", p.name, fd.name), *n);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for e in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
+                *e = resolve_len_expr(e, &lengths)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The dotted path of a variable or field expression, e.g. `buf.data`.
+fn expr_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Var(v) => Some(v.clone()),
+        Expr::Field { base, field } => Some(format!("{base}.{field}")),
+        Expr::Old(inner) => expr_path(inner),
+        _ => None,
+    }
+}
+
+/// Rewrite every `path.len()` in `expr` to an integer literal (see [`resolve_array_lengths`]).
+fn resolve_len_expr(expr: &Expr, lengths: &HashMap<String, usize>) -> Result<Expr, String> {
+    let go = |e: &Expr| resolve_len_expr(e, lengths);
+    // The length of the array at `path`, or an error naming the unresolved `path.len()`.
+    let length_of = |path: &str| -> Result<Expr, String> {
+        match lengths.get(path) {
+            Some(n) => Ok(Expr::Int(*n as i64)),
+            None => Err(format!(
+                "`{path}.len()` is not statically known: only fixed-size arrays `[T; N]` \
+                 (parameters or struct fields) have a length in contracts"
+            )),
+        }
+    };
+    Ok(match expr {
+        // `x.len()` on a single identifier parses as a method call.
+        Expr::MethodCall(m) if m.method == "len" && m.args.is_empty() => {
+            length_of(&expr_path(&m.receiver).unwrap_or_default())?
+        }
+        // `x.f.len()` parses as a call to the dotted name `x.f.len`.
+        Expr::Call(c) if c.args.is_empty() && c.func.ends_with(".len") => {
+            length_of(&c.func[..c.func.len() - ".len".len()])?
+        }
+        Expr::Unary { op, expr } => Expr::Unary {
+            op: *op,
+            expr: Box::new(go(expr)?),
+        },
+        Expr::Bin { op, lhs, rhs } => Expr::Bin {
+            op: *op,
+            lhs: Box::new(go(lhs)?),
+            rhs: Box::new(go(rhs)?),
+        },
+        Expr::Old(e) => Expr::Old(Box::new(go(e)?)),
+        Expr::Index(i) => Expr::Index(IndexExpr {
+            receiver: Box::new(go(&i.receiver)?),
+            index: Box::new(go(&i.index)?),
+        }),
+        Expr::Call(c) => Expr::Call(CallExpr {
+            func: c.func.clone(),
+            args: c.args.iter().map(go).collect::<Result<_, _>>()?,
+        }),
+        Expr::MethodCall(m) => Expr::MethodCall(MethodCallExpr {
+            receiver: Box::new(go(&m.receiver)?),
+            method: m.method.clone(),
+            args: m.args.iter().map(go).collect::<Result<_, _>>()?,
+        }),
+        Expr::Aggregate(a) => Expr::Aggregate(AggregateExpr {
+            op: a.op,
+            args: a.args.iter().map(go).collect::<Result<_, _>>()?,
+        }),
+        Expr::Forall(f) => Expr::Forall(ForallExpr {
+            var: f.var.clone(),
+            var_ty: f.var_ty.clone(),
+            domain: match &f.domain {
+                Some(d) => Some(Box::new(go(d)?)),
+                None => None,
+            },
+            body: Box::new(go(&f.body)?),
+        }),
+        Expr::If(i) => Expr::If(IfExpr {
+            condition: Box::new(go(&i.condition)?),
+            then_expr: Box::new(go(&i.then_expr)?),
+            else_expr: Box::new(go(&i.else_expr)?),
+        }),
+        Expr::Match(m) => Expr::Match(MatchExpr {
+            scrutinee: Box::new(go(&m.scrutinee)?),
+            arms: m
+                .arms
+                .iter()
+                .map(|a| {
+                    Ok(ExprMatchArm {
+                        pattern: a.pattern.clone(),
+                        expr: go(&a.expr)?,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+        }),
+        Expr::Range { lo, hi } => Expr::Range {
+            lo: Box::new(go(lo)?),
+            hi: Box::new(go(hi)?),
+        },
+        Expr::Try(e) => Expr::Try(Box::new(go(e)?)),
+        other => other.clone(),
+    })
+}
+
 pub fn extract(modules: &[Module]) -> Result<Vec<VerificationProblem>, String> {
+    let modules = &resolve_array_lengths(modules)?;
     let mut invariants: HashMap<String, &Invariant> = HashMap::new();
     // Fields declared by each invariant-bearing type, derived from the bare
     // variable names used in the invariant's constraints (e.g. `Wallet {
@@ -1714,7 +1870,7 @@ fn build_problems(
                             is_approximation: approximated,
                             location,
                             or_group: None,
-                        or_branch: None,
+                            or_branch: None,
                         });
                     }
                 }

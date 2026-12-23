@@ -1,0 +1,21 @@
+// Array length in contracts: `x.len()` on a fixed-size array `[T; N]` lowers to the
+// declared length N, so `arr.len() == N` is an ordinary comparison. Works on
+// parameters (`data.len()`) and on struct fields (`frame.body.len()`). The length of a
+// slice `[T]` is not known statically and is rejected in contracts.
+// See crates/tpt-telos-verifier/tests/array_length.rs.
+module Frames {
+    struct Frame {
+        header: [Int; 2]
+        body: [Int; 6]
+    }
+
+    func frame_size(f: Frame)
+        ensures f.header.len() + f.body.len() == 8
+    {
+    }
+
+    func first_four(data: [Int; 4])
+        ensures data.len() == 4
+    {
+    }
+}
