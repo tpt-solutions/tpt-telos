@@ -15,7 +15,6 @@ tpt-telos-parser = { path = "../tpt-telos-parser" }
 tpt-telos-ir = { path = "../tpt-telos-ir" }
 tpt-telos-verifier = { path = "../tpt-telos-verifier" }
 serde_json = "1"
-js-sys = "0.3"
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
