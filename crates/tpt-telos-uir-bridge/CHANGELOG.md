@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Fixed
 
 - The crate builds as a standalone package with its own `[workspace]` root. `cargo fmt -p`, `cargo clippy -p`, and `cargo test -p` now work for it (`7708103`).

@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
 - Exact monomial terms on `Linear`, lowered only in exact-nonlinear mode (`set_exact_nonlinear`, enabled by `telos verify --solver z3`) (`2ecf98c`).

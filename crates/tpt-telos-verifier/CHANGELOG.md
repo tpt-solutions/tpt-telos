@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
 - `equality_substitute`, a preprocessing step that removes variables defined by unit-coefficient equalities. It is exported from the crate root (`617999d`).

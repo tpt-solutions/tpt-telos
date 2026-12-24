@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Changed
 
 - The symbol index covers every `.telos` file in the workspace, not only open documents. It is capped at `MAX_INDEXED_FILES` (5,000) (`33a3580`).

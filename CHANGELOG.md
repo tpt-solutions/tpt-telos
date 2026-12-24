@@ -5,6 +5,38 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-25
+
+All crates are bumped to `0.3.0`. Per-crate details are in each crate's `CHANGELOG.md`.
+
+### Added
+- Boolean literals `true` / `false` (parser, IR, codegen).
+- `@resource(class = "...")` attributes and string literals; `@resource`
+  accesses are included in `telos-proof.json`.
+- Exact monomial terms in the IR and Z3 backend (`telos verify --solver z3`).
+- `sum` / `count` aggregates in comparisons; `len()` on fixed-size arrays;
+  slice-length symbols and symbolic-index obligations.
+- `match` statements that mutate state, lowered one guarded branch per arm.
+- Rust `enum` declarations, Go tagged unions, and `Float64` across the FFI bridge.
+- `equality_substitute` preprocessing in `tpt-telos-verifier`.
+- `LlmAgent::openai_compatible` / `LlmAgent::anthropic` constructors.
+- `tpt-telos-prove` is a standalone crate with the `telos-prove` binary.
+- `tpt-telos-uir-bridge` depends on the published `tpt-uir` 0.1.0 crates.
+
+### Changed
+- `telos verify` groups checks by disjunction branch; JSON output gains `or_branch`.
+- Branch-split functions verify every branch; a function passes only if all branches do.
+- Python backend raises `NotImplementedError` for statements it cannot express.
+- `tpt-telos-sdk` no longer ships the `telos-prove` binary.
+
+### Fixed
+- **Soundness:** a disjunction branch holds only when all of its checks hold.
+- **Soundness:** a bare expression statement no longer assigns `0` to its target
+  (parsed as `Stmt::Expr`).
+- **Soundness:** a field assigned twice on one path is refused instead of passing vacuously.
+- `!=` guards are lowered as disjunctions; the LSP quick fix no longer writes `!(...)`.
+- The solver backend is stored in a `OnceLock`, removing a `static mut`.
+
 ## [0.2.0] - 2026-08-12
 
 ### Added

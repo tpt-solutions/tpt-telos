@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Removed
 
 - The `telos-prove` binary moved to the standalone [`tpt-telos-prove`](../tpt-telos-prove/README.md) crate (`8f662ce`). `tpt-telos-sdk` no longer ships a binary. Install the CLI with `cargo install tpt-telos-prove`; the library API (`check_contradictions`) is unchanged.

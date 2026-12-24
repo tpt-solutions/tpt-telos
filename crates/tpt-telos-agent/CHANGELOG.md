@@ -7,6 +7,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
 - `LlmAgent::openai_compatible` and `LlmAgent::anthropic` constructors. `LlmAgent::from_env` now calls them, so tests run without environment variables. The HTTP layer is covered by mock-server tests (`a7fc47e`).
