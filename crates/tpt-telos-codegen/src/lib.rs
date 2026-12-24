@@ -76,27 +76,49 @@ pub(crate) fn tail_return_expr<'a>(
     }
 }
 
+/// Every assignment in a body, including those nested in `if` and `match` arms.
+/// Mutation analysis must see these: a `mutate state` inside a branch still
+/// mutates its parameter.
+pub(crate) fn body_assigns(stmts: &[Stmt]) -> Vec<&Assign> {
+    fn collect<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Assign>) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::MutateState(assigns) => out.extend(assigns.iter()),
+                Stmt::Assign(a) => out.push(a),
+                Stmt::If(is) => {
+                    collect(&is.then_body, out);
+                    if let Some(else_body) = &is.else_body {
+                        collect(else_body, out);
+                    }
+                }
+                Stmt::Match(ms) => {
+                    for arm in &ms.arms {
+                        collect(&arm.body, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    collect(stmts, &mut out);
+    out
+}
+
 /// Analyse a function's parameters and body once, deriving the mutation set and
 /// scalar-return output so every backend lowers the same signature.
 pub(crate) fn analyze_func(f: &Func, stmts: &[Stmt], types: &TypeFields) -> FuncAnalysis {
     let mut mutated: HashSet<String> = HashSet::new();
     let mut scalar_out: Option<String> = None;
-    for stmt in stmts {
-        let assigns = match stmt {
-            Stmt::MutateState(a) => a,
-            Stmt::Assign(a) => std::slice::from_ref(a),
-            _ => continue,
-        };
-        for a in assigns {
-            match &a.target {
-                Expr::Field { base, .. } => {
-                    mutated.insert(base.clone());
-                }
-                Expr::Var(v) if scalar_out.is_none() => {
-                    scalar_out = Some(v.clone());
-                }
-                _ => {}
+    for a in body_assigns(stmts) {
+        match &a.target {
+            Expr::Field { base, .. } => {
+                mutated.insert(base.clone());
             }
+            Expr::Var(v) if scalar_out.is_none() => {
+                scalar_out = Some(v.clone());
+            }
+            _ => {}
         }
     }
 
@@ -235,22 +257,15 @@ pub(crate) fn collect_types(module: &Module, types: &mut TypeFields) {
             for e in &f.ensures {
                 scan_expr(e, &mut field_users, &mut raw_fields);
             }
-            for stmt in &f.body {
-                let assigns = match stmt {
-                    Stmt::MutateState(a) => a,
-                    Stmt::Assign(a) => std::slice::from_ref(a),
-                    _ => continue,
-                };
-                for a in assigns {
-                    if let Expr::Field { base, field } = &a.target {
-                        field_users.insert(base.clone());
-                        raw_fields
-                            .entry(base.clone())
-                            .or_default()
-                            .insert(field.clone());
-                    }
-                    scan_expr(&a.value, &mut field_users, &mut raw_fields);
+            for a in body_assigns(&f.body) {
+                if let Expr::Field { base, field } = &a.target {
+                    field_users.insert(base.clone());
+                    raw_fields
+                        .entry(base.clone())
+                        .or_default()
+                        .insert(field.clone());
                 }
+                scan_expr(&a.value, &mut field_users, &mut raw_fields);
             }
         }
     }
@@ -812,10 +827,16 @@ fn render_stmt_indented(s: &Stmt, out: &mut String, indent: usize) {
     let prefix = "    ".repeat(indent);
     let rendered = match s {
         Stmt::MutateState(assigns) => {
-            let inner: Vec<_> = assigns.iter().map(render_assign).collect();
-            format!("mutate state {{ {} }}", inner.join("; "))
+            // A `mutate state` block lowers to plain assignments, exactly as it
+            // does at the top level of a body; one statement per line.
+            let line_prefix = format!("\n{}", "    ".repeat(indent));
+            assigns
+                .iter()
+                .map(|a| format!("{};", render_assign(a)))
+                .collect::<Vec<_>>()
+                .join(&line_prefix)
         }
-        Stmt::Assign(a) => render_assign(a),
+        Stmt::Assign(a) => format!("{};", render_assign(a)),
         Stmt::Let(lb) => {
             let ty = lb
                 .ty
