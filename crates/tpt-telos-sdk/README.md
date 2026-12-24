@@ -1,72 +1,94 @@
 # tpt-telos-sdk
 
-**Programmatic orchestration API over the tpt-telos parse → transpile → codegen → attest pipeline.**
+A programmatic API over the whole [tpt-telos](https://github.com/tpt-solutions/tpt-telos) pipeline,
+for integration harnesses and tools that want the compiler as a library.
 
-Part of the [tpt-telos](https://github.com/tpt-solutions/tpt-telos) compiler workspace.
+`tpt-telos-sdk` is part of the [tpt-telos](https://github.com/tpt-solutions/tpt-telos) workspace.
 
 ## Overview
 
-`telos`'s library crates (`parser`, `ir`, `verifier`, `router`, `agent`, `codegen`) are individually
-excellent but require a consumer to wire them together by hand. `tpt-telos-sdk` provides a single
-entry point for integration harnesses (e.g. `tpt-nexus`) that want the whole pipeline as one call,
-plus the missing "agent_hint" surface (human/LLM-readable counterexample formatting) and a build
-step that reads back compiled artifact bytes.
+The library crates (`parser`, `ir`, `verifier`, `router`, `agent`, `codegen`) each do one stage well,
+but a consumer has to wire them together. `tpt-telos-sdk` provides that wiring as a few calls:
 
-## Usage
+- `compile` and `compile_static` run parse → transpile → codegen → attest and return a
+  `VerifiedArtifact`.
+- `format_hint` and `format_outcome_hints` turn a failing check into readable text for people or LLMs.
+- `compile_project` and `compile_project_tempdir` write the generated project to disk, build it, and
+  read back the compiled bytes.
+- `check_contradictions` checks named groups of linear constraints for conflicts. It does not need a
+  `.telos` source at all.
+
+## Installation
+
+```toml
+[dependencies]
+tpt-telos-sdk = "0.2"
+
+# Optional
+# tpt-telos-sdk = { version = "0.2", features = ["llm"] }   # LLM-backed agent
+# tpt-telos-sdk = { version = "0.2", features = ["z3"] }    # exact nonlinear arithmetic
+```
+
+## Quick start
 
 ```rust
 use tpt_telos_sdk::{compile, format_outcome_hints, StaticAgent};
 
 let src = r#"
-    module Bank {
-        invariant Wallet { balance >= 0 }
-        func deposit(w: Wallet, amount: PositiveInt)
-            ensures w.balance == old(w.balance) + amount
-        ;
-    }
+module Bank {
+    invariant Wallet { balance >= 0 }
+    func deposit(w: Wallet, amount: PositiveInt)
+        ensures w.balance == old(w.balance) + amount
+    ;
+}
 "#;
 
 // One call: parse -> agentic transpile -> codegen -> attest.
-let artifact = compile(src, &StaticAgent::new()).unwrap();
+let artifact = compile(src, &StaticAgent::new())?;
+
 if !artifact.all_verified {
-    // Verification failure is *not* an error — surface the hints instead.
+    // A verification failure is not an error. Surface the hints instead.
     for outcome in &artifact.outcomes {
         eprintln!("{}", format_outcome_hints(outcome));
     }
 }
 
-// artifacts:
-//   artifact.modules   — parsed AST
-//   artifact.outcomes  — per-function transpilation results
-//   artifact.project   — assembled Rust/Go/FFI sources (write + build via compile_project)
-//   artifact.manifest  — attestation manifest (source hash + per-fn record)
-//   artifact.all_verified
+// Available on the artifact:
+//   artifact.modules      parsed AST
+//   artifact.outcomes     per-function transpilation results
+//   artifact.project      generated Rust / Go / FFI sources
+//   artifact.manifest     attestation manifest (source hash + per-function record)
+//   artifact.all_verified true when every function verified
 ```
 
-`compile_static` accepts raw bytes; `compile_project` / `compile_project_tempdir` write the
-[`Project`](crate::Project) to disk and shell `cargo build` / `go build`, returning the compiled
-Rust artifact bytes.
+To build the generated project, pass the artifact to `compile_project(&artifact, out_dir)` or
+`compile_project_tempdir(&artifact)`. Both need `cargo` and, for Go modules, `go` on `PATH`.
 
 ## Errors
 
-`SdkError` distinguishes pipeline failures (`Parse`, `Transpile`, `Codegen`, `Io`,
-`ToolNotFound`) from genuine verification failure, which is reported via
-[`VerifiedArtifact::all_verified`](crate::VerifiedArtifact::all_verified) rather than as an error.
+`SdkError` separates pipeline failures from verification results:
 
-## Generic contradiction checking (no `.telos` source required)
+| Variant | Meaning |
+|---------|---------|
+| `Parse(String)` | The source did not parse |
+| `Transpile(String)` | The agent rejected the source |
+| `Codegen(String)` | Code generation failed, for example an unsupported type crossing an FFI boundary |
+| `Io(std::io::Error)` | Writing the project or reading artifacts failed |
+| `ToolNotFound(String)` | `cargo` or `go` was not found on `PATH` |
 
-Everything above orchestrates the full `.telos` pipeline. [`check_contradictions`] is a separate,
-standalone entry point over just the solver core, for callers that have their own domain rules —
-not `.telos` source — but still want the QF_LRA solver to check them for mutual consistency. This
-is meant as an opt-in building block for other tools in the workspace: translate your rules into
-[`Constraint`]s and call it directly, no dependency on the rest of the pipeline required.
+A verification failure is **not** an `Err`. It shows up as `all_verified == false` on the returned
+`VerifiedArtifact`, so the caller can still inspect the code and the hints.
+
+## Generic contradiction checking
+
+[`check_contradictions`] works on any set of linear constraints, so it fits rule engines, alert
+definitions, and similar systems. Each group is a labelled list of `Constraint`s.
 
 ```rust
 use tpt_telos_sdk::{check_contradictions, NamedConstraints};
 use tpt_telos_ir::{Constraint, Linear, Relation};
 
-// Two disjoint threshold rules on the same metric, e.g. from an
-// alerting-rule engine: "value <= 200" and "value >= 500".
+// Two threshold rules on the same metric: "value <= 200" and "value >= 500".
 let low = NamedConstraints {
     label: "latency_ok".to_string(),
     constraints: vec![Constraint(
@@ -83,57 +105,70 @@ let high = NamedConstraints {
 };
 
 let report = check_contradictions(&[low, high]);
-// The two rules can never both hold (no value is <= 200 and >= 500).
-assert!(report.overall_unsat == Some(true));
+assert_eq!(report.overall_unsat, Some(true));
 assert_eq!(report.pairs[0].a, "latency_ok");
 assert_eq!(report.pairs[0].b, "latency_critical");
 ```
 
-This only reasons over linear arithmetic — the same fragment the core solver always has. A rule
-with a nonlinear term (e.g. an area or product computation) must be pre-bounded into a linear
-over-approximation by the caller before being passed in, the same way `.telos` source itself is
-handled internally by the IR layer's interval bounding.
+The check reasons over linear arithmetic only. A rule with a nonlinear term, such as an area or a
+product, has to be bounded into a linear over-approximation before it is passed in.
 
-## `telos-prove` — standalone contradiction-checking CLI
+For a command-line version that reads JSON groups, use the standalone
+[`tpt-telos-prove`](../tpt-telos-prove/README.md) crate (`cargo install tpt-telos-prove`). It has no
+library API of its own, so library callers use `check_contradictions` from this crate.
 
-For callers who have constraint groups but no `.telos` source and don't want a
-library dependency, use the `telos-prove` binary from the standalone
-[`tpt-telos-prove`](../tpt-telos-prove/README.md) crate (`cargo install tpt-telos-prove`). It
-depends only on the solver core, not on this SDK. It reads named constraint groups as JSON (from a
-file argument or stdin) and reports pairwise/joint contradictions via the self-contained FM solver.
+## Public API
 
-```bash
-# JSON from a file (top-level array of groups, or { "groups": [...] })
-telos-prove crates/tpt-telos-prove/tests/fixtures/contradiction.json
-telos-prove --json crates/tpt-telos-prove/tests/fixtures/contradiction.json   # machine-readable
-telos-prove --strict crates/tpt-telos-prove/tests/fixtures/consistent.json    # non-zero exit on any conflict/undecided
-# or pipe JSON on stdin
-echo '[{ "label": "low", "constraints": [{ "linear": { "terms": [["x", 1]], "constant": 0 }, "relation": "<=" }] },
-       { "label": "high", "constraints": [{ "linear": { "terms": [["x", 1]], "constant": -1 }, "relation": ">=" }] }]' \
-  | telos-prove
+| Item | Description |
+|------|-------------|
+| `compile(&str, &dyn CodeAgent) -> Result<VerifiedArtifact, SdkError>` | Full pipeline from source text |
+| `compile_static(&[u8], &dyn CodeAgent) -> Result<VerifiedArtifact, SdkError>` | Same, from raw bytes |
+| `VerifiedArtifact` | `{ source, modules, outcomes, project, manifest, all_verified }` |
+| `compile_project(&VerifiedArtifact, &Path) -> Result<BuildOutput, SdkError>` | Write and build the project in a directory |
+| `compile_project_tempdir(&VerifiedArtifact) -> Result<BuildOutput, SdkError>` | Same, in a temporary directory |
+| `format_hint(&CheckResult) -> String` | Readable text for one check, including its counterexample |
+| `format_outcome_hints(&FuncOutcome) -> String` | Readable text for every check of one function |
+| `check_contradictions(&[NamedConstraints]) -> ContradictionReport` | Pairwise and joint conflict check |
+| `build_report`, `parse_groups`, `ProveReport` | Helpers for the JSON contradiction format |
+| `parse_json`, `JsonValue`, `JsonError` | Minimal JSON reader used by the helpers |
+| `SdkError` | Pipeline error type (see above) |
+
+The crate also re-exports `CodeAgent`, `StaticAgent`, `FuncOutcome`, `Module`, `Target`,
+`ProofManifest`, `Project`, `Constraint`, `Linear`, `Relation`, and the verifier types, so most
+consumers do not need the wrapped crates as direct dependencies. `LlmAgent` is re-exported when the
+`llm` feature is enabled.
+
+## Feature flags
+
+| Feature | Default | Effect |
+|---------|---------|--------|
+| `llm` | off | Enables `LlmAgent` (via `tpt-telos-agent/llm`) |
+| `z3` | off | Routes nonlinear verification through Z3 (requires Z3 at build time) |
+
+## Testing
+
+```sh
+cargo test -p tpt-telos-sdk
 ```
 
-Input schema (one group per named rule/assumption):
+`tests/sdk.rs` covers the pipeline entry points, error conversions and display, hint formatting, and
+the contradiction checker. The `examples/` directory has runnable programs.
 
-```json
-{
-  "groups": [
-    {
-      "label": "latency_ok",
-      "constraints": [
-        { "linear": { "terms": [["value", 1]], "constant": -200 }, "relation": "<=" }
-      ]
-    }
-  ]
-}
-```
+## Related crates
 
-`relation` is one of `<=`, `>=`, `==`, `<`, `>`, `!=`. A `linear`'s `terms` are
-`[variable, coefficient]` pairs; `constant` is added directly — so `["value", 1]`
-with `constant: -200` and `"<="` encodes `value <= 200`. The output flags each
-group's self-unsatisfiability (a group whose own constraints can never hold) and
-pairwise contradictions between groups, plus an `overall_unsat` flag for the
-joint set (which catches jointly-unsat-but-no-pairwise-conflict inputs). No new
-`ConstraintSolver` trait, `Constraint` variants, or `SatResult` type are
-introduced — it is pure I/O plumbing over [`check_contradictions`].
+- [`tpt-telos-prove`](../tpt-telos-prove/README.md): the standalone contradiction-checker CLI.
+- [`tpt-telos`](../tpt-telos-cli/README.md): the `telos` command-line tool, built on the same pipeline.
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## Contributing
+
+Contributions are accepted through GitHub Issues only; see
+[CONTRIBUTING.md](https://github.com/tpt-solutions/tpt-telos/blob/master/CONTRIBUTING.md).
+
+## License
+
+Licensed under either of [MIT](https://github.com/tpt-solutions/tpt-telos/blob/master/LICENSE-MIT)
+or [Apache-2.0](https://github.com/tpt-solutions/tpt-telos/blob/master/LICENSE-APACHE), at your option.

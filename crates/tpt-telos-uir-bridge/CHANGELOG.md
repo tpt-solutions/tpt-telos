@@ -7,6 +7,12 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Fixed
+
+- The crate builds as a standalone package with its own `[workspace]` root. `cargo fmt -p`, `cargo clippy -p`, and `cargo test -p` now work for it (`7708103`).
+- The `Linear` literal includes the `products` field that `tpt-telos-ir` gained. The bridge only builds linear allocation totals, so the field is empty (`7708103`).
+- CI runs this crate with `--manifest-path` (`7708103`).
+
 ## [0.2.0] - 2026-08-12
 
 Initial release — first publish to crates.io.
