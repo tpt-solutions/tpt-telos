@@ -75,8 +75,10 @@ jobs:
         with:
           key: wasm
       - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
-      - name: Build WASM
+        uses: taiki-e/install-action@wasm-pack
+      - name: Check for the wasm target
+        run: cargo check -p out-telos-wasm --target wasm32-unknown-unknown
+      - name: Build WASM package
         run: wasm-pack build crates/out-telos-wasm --target web
 
   feature-matrix:
@@ -128,13 +130,13 @@ jobs:
         with:
           key: uir
       - name: Format
-        run: cargo fmt -p tpt-telos-uir-bridge -- --check
+        run: cargo fmt --manifest-path crates/tpt-telos-uir-bridge/Cargo.toml -- --check
       - name: Clippy
-        run: cargo clippy -p tpt-telos-uir-bridge --all-targets --features uir -- -D warnings
+        run: cargo clippy --manifest-path crates/tpt-telos-uir-bridge/Cargo.toml --all-targets --features uir -- -D warnings
       - name: Test (FM engine)
-        run: cargo test -p tpt-telos-uir-bridge --features uir
+        run: cargo test --manifest-path crates/tpt-telos-uir-bridge/Cargo.toml --features uir
       - name: Test (Z3 engine, if available)
-        run: cargo test -p tpt-telos-uir-bridge --features uir,z3
+        run: cargo test --manifest-path crates/tpt-telos-uir-bridge/Cargo.toml --features uir,z3
 
   doc-consistency:
     name: Documentation consistency

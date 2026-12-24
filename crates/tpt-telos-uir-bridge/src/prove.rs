@@ -163,6 +163,8 @@ fn decide_scope_linear(
     let mut lin = Linear {
         terms: coeffs.into_iter().collect(),
         constant,
+        // Allocation totals are linear here, so there are no monomials.
+        products: Vec::new(),
     };
     // over-budget branch: total >= limit + 1  <=>  total - (limit + 1) >= 0
     lin.constant -= limit + 1;
