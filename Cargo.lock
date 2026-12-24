@@ -705,7 +705,7 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "out-telos-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tpt-telos-ir",
@@ -1125,7 +1125,7 @@ dependencies = [
 
 [[package]]
 name = "tpt-telos"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "tpt-telos-agent"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tpt-telos-ir",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "tpt-telos-codegen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sha2",
  "tpt-telos-agent",
@@ -1166,7 +1166,7 @@ dependencies = [
 
 [[package]]
 name = "tpt-telos-ir"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "tpt-telos-parser",
@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "tpt-telos-lsp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1188,14 +1188,14 @@ dependencies = [
 
 [[package]]
 name = "tpt-telos-parser"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "tpt-telos-prove"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tpt-telos-ir",
  "tpt-telos-parser",
@@ -1204,14 +1204,14 @@ dependencies = [
 
 [[package]]
 name = "tpt-telos-router"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tpt-telos-parser",
 ]
 
 [[package]]
 name = "tpt-telos-sdk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tpt-telos-agent",
  "tpt-telos-codegen",
@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "tpt-telos-verifier"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "tpt-telos-ir",
