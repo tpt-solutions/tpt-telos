@@ -621,6 +621,9 @@ fn parse_pretty_print_is_idempotent_across_fixtures() {
         "../../examples/rust_enum.telos",
         "../../examples/cryptocurrency.telos",
         "../../examples/ffi_types.telos",
+        "../../examples/slice_len.telos",
+        "../../examples/slice_index.telos",
+        "../../examples/symbolic_index.telos",
     ];
     for fixture in fixtures {
         let (ok, first, stderr) = run(&["parse", fixture]);
@@ -1094,4 +1097,68 @@ fn transpile_succeeds_on_branch_split_examples() {
         let (ok, _stdout, stderr) = run(&["transpile", fixture]);
         assert!(ok, "transpile {fixture} should succeed:\n{stderr}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 20: slice length, slice index obligations, bounded symbolic indices
+// ---------------------------------------------------------------------------
+
+const SLICE_LEN: &str = "../../examples/slice_len.telos";
+const SLICE_INDEX: &str = "../../examples/slice_index.telos";
+const SYMBOLIC_INDEX: &str = "../../examples/symbolic_index.telos";
+const SLICE_LEN_BROKEN: &str = "../../examples/slice_len_broken.telos";
+const SLICE_INDEX_BROKEN: &str = "../../examples/slice_index_broken.telos";
+const SYMBOLIC_INDEX_BROKEN: &str = "../../examples/symbolic_index_broken.telos";
+
+#[test]
+fn verify_slice_len_passes() {
+    let (ok, stdout, _) = run(&["verify", SLICE_LEN]);
+    assert!(ok, "slice_len.telos should verify cleanly:\n{stdout}");
+    assert!(stdout.contains("all constraints satisfied"), "{stdout}");
+}
+
+#[test]
+fn verify_slice_index_passes() {
+    let (ok, stdout, _) = run(&["verify", SLICE_INDEX]);
+    assert!(ok, "slice_index.telos should verify cleanly:\n{stdout}");
+    assert!(stdout.contains("all constraints satisfied"), "{stdout}");
+}
+
+#[test]
+fn verify_symbolic_index_passes() {
+    let (ok, stdout, _) = run(&["verify", SYMBOLIC_INDEX]);
+    assert!(ok, "symbolic_index.telos should verify cleanly:\n{stdout}");
+    assert!(stdout.contains("all constraints satisfied"), "{stdout}");
+}
+
+#[test]
+fn verify_slice_len_broken_fails_on_pinned_length() {
+    // A slice's length is unknown, so pinning it to a constant must be refuted.
+    let (ok, stdout, _) = run(&["verify", SLICE_LEN_BROKEN]);
+    assert!(!ok, "slice_len_broken.telos should fail:\n{stdout}");
+    assert!(
+        stdout.contains("xs#len == 4"),
+        "expected the pinned length:\n{stdout}"
+    );
+}
+
+#[test]
+fn verify_slice_index_broken_fails_on_the_bounds_obligation() {
+    let (ok, stdout, _) = run(&["verify", SLICE_INDEX_BROKEN]);
+    assert!(!ok, "slice_index_broken.telos should fail:\n{stdout}");
+    assert!(
+        stdout.contains("index `xs[2]` is within the slice (length >= 3)"),
+        "expected the bounds obligation to be named:\n{stdout}"
+    );
+}
+
+#[test]
+fn verify_symbolic_index_broken_fails_on_the_failing_case() {
+    // The failure must name the case i == 3, with the index substituted.
+    let (ok, stdout, _) = run(&["verify", SYMBOLIC_INDEX_BROKEN]);
+    assert!(!ok, "symbolic_index_broken.telos should fail:\n{stdout}");
+    assert!(
+        stdout.contains("arr[3] >= 0"),
+        "expected the case i == 3:\n{stdout}"
+    );
 }
