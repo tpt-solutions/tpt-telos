@@ -1,0 +1,8 @@
+// Slice length is an unknown input (Phase 20), so pinning it to a constant must fail:
+// the caller may pass a slice of any length. See crates/tpt-telos-cli/tests/cli.rs.
+module SliceLenBroken {
+    func pinned(xs: [Int])
+        ensures xs.len() == 4
+    {
+    }
+}

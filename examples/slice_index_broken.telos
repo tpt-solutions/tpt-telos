@@ -1,0 +1,9 @@
+// A constant index into a slice (Phase 20) is an obligation: `xs[2]` needs `xs.len() >= 3`.
+// Here the contract does not establish that, so verification must fail on the obligation.
+module SliceIndexBroken {
+    func third(xs: [Int])
+        requires xs[2] >= 0
+        ensures xs[2] >= 0
+    {
+    }
+}

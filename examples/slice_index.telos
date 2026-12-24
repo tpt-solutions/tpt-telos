@@ -1,0 +1,16 @@
+// Constant index into a slice (Phase 20): `xs[2]` is in bounds only when the slice is at least
+// three long. The verifier turns each such access into an obligation, so a contract must say
+// `xs.len() >= 3` before it can rely on `xs[2]`. See crates/tpt-telos-verifier/tests/slice_index.rs.
+module SliceIndex {
+    func first_three(xs: [Int])
+        requires xs.len() >= 3 && xs[2] >= 0
+        ensures xs[2] >= 0
+    {
+    }
+
+    func fixed_third(data: [Int; 4])
+        requires data[2] >= 0
+        ensures data[2] >= 0
+    {
+    }
+}

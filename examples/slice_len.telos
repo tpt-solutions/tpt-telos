@@ -1,0 +1,16 @@
+// Slice length in contracts (Phase 20): a `[T]` parameter has a symbolic length, so
+// `xs.len()` is a non-negative unknown that can be related to other inputs. Calls that pass a
+// slice on are handled by the verifier's call-premise path, which is not yet reachable from
+// contracts (see TODO.md Phase 20). See crates/tpt-telos-verifier/tests/slice_length.rs.
+module Slices {
+    func same_length(xs: [Int], n: Int)
+        requires xs.len() == n
+        ensures xs.len() == n
+    {
+    }
+
+    func non_negative(xs: [Int])
+        ensures xs.len() >= 0
+    {
+    }
+}

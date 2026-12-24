@@ -1,0 +1,10 @@
+// A symbolic index (Phase 20) is checked for every value of `i`. Element 3 is not required
+// to be non-negative, so the ensures must fail for `i == 3`.
+module SymbolicIndexBroken {
+    func partial(arr: [Int; 4], i: Int)
+        requires i >= 0 && i < 4
+        requires arr[0] >= 0 && arr[1] >= 0 && arr[2] >= 0
+        ensures arr[i] >= 0
+    {
+    }
+}

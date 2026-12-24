@@ -1,0 +1,18 @@
+// Symbolic index into an array or slice (Phase 20): `arr[i]` is allowed when `requires` bounds
+// `i` to a small constant range (at most 8 values). The verifier checks every value of `i` in
+// that range. See crates/tpt-telos-verifier/tests/symbolic_index.rs.
+module SymbolicIndex {
+    func all_known(arr: [Int; 4], i: Int)
+        requires i >= 0 && i < 4
+        requires arr[0] >= 0 && arr[1] >= 0 && arr[2] >= 0 && arr[3] >= 0
+        ensures arr[i] >= 0
+    {
+    }
+
+    func slice_prefix(xs: [Int], i: Int)
+        requires i >= 0 && i < 3 && xs.len() >= 3
+        requires xs[0] >= 0 && xs[1] >= 0 && xs[2] >= 0
+        ensures xs[i] >= 0
+    {
+    }
+}
