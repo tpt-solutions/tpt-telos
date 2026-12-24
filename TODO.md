@@ -664,7 +664,8 @@ Phase 7 additions:
   files under the workspace root (skips dot-dirs, `target`, `node_modules`; capped at 5000 files).
   Open documents override disk content. Handles `workspace/symbol` and
   `workspace/didChangeWatchedFiles`, and registers a `**/*.telos` watcher. Definition, references
-  and completion are not wired to the index yet.
+  and completion are wired to the same index (`textDocument/definition`, `references`, `completion`
+  in `crates/tpt-telos-lsp/src/lib.rs`).
   (`crates/tpt-telos-lsp/src/lib.rs`; tests in `crates/tpt-telos-lsp/tests/workspace.rs`)
 - [x] **FFI bridge: `f64` and flattened nested struct fields** — `Float64` crosses the C ABI as a
   `uint64_t` IEEE bit pattern (not a transmute); nested structs are flattened into one cell per
