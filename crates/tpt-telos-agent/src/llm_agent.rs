@@ -101,6 +101,30 @@ impl LlmAgent {
             max_tokens,
         })
     }
+
+    /// An agent that talks to an OpenAI-compatible chat-completions endpoint.
+    /// Used by [`LlmAgent::from_env`] and directly by tests, so they never need
+    /// to touch process-wide environment variables.
+    pub fn openai_compatible(url: &str, key: &str, model: &str) -> Self {
+        Self {
+            provider: Provider::OpenAiCompatible,
+            url: url.to_string(),
+            key: key.to_string(),
+            model: model.to_string(),
+            max_tokens: 4096,
+        }
+    }
+
+    /// An agent that talks to the native Anthropic messages endpoint.
+    pub fn anthropic(url: &str, key: &str, model: &str, max_tokens: u32) -> Self {
+        Self {
+            provider: Provider::Anthropic,
+            url: url.to_string(),
+            key: key.to_string(),
+            model: model.to_string(),
+            max_tokens,
+        }
+    }
 }
 
 impl CodeAgent for LlmAgent {
