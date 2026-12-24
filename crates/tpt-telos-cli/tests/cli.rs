@@ -571,3 +571,527 @@ fn rust_enum_fixture_generates_rust_enums_that_compile() {
     assert!(rs.contains("    Closed,"), "missing unit variant:\n{rs}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// `telos parse`: human and JSON output, and the pretty-printer round trip.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn parse_human_output_renders_module_and_contracts() {
+    let (ok, stdout, stderr) = run(&["parse", WALLET]);
+    assert!(ok, "parse should exit 0:\n{stderr}");
+    assert!(
+        stdout.contains("module PaymentGateway"),
+        "expected module header:\n{stdout}"
+    );
+    assert!(stdout.contains("func transfer"), "expected func:\n{stdout}");
+    assert!(stdout.contains("requires"), "expected requires:\n{stdout}");
+    assert!(stdout.contains("ensures"), "expected ensures:\n{stdout}");
+    assert!(
+        stdout.contains("mutate state"),
+        "expected mutate:\n{stdout}"
+    );
+}
+
+#[test]
+fn parse_json_outputs_module_and_function_names() {
+    let (ok, stdout, stderr) = run(&["parse", WALLET, "--json"]);
+    assert!(ok, "parse --json should exit 0:\n{stderr}");
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("parse --json is not valid JSON ({e}):\n{stdout}"));
+    assert!(
+        stdout.contains("PaymentGateway"),
+        "missing module:\n{stdout}"
+    );
+    assert!(stdout.contains("transfer"), "missing function:\n{stdout}");
+    assert!(!v.is_null(), "expected a JSON value");
+}
+
+/// Pretty-printing a parsed module and parsing it again must be a fixed point.
+/// This exercises the renderer over the full range of expression, statement
+/// and item forms present in the example fixtures.
+#[test]
+fn parse_pretty_print_is_idempotent_across_fixtures() {
+    let fixtures = [
+        "../../examples/wallet.telos",
+        "../../examples/disjunction.telos",
+        "../../examples/match_mutate.telos",
+        "../../examples/nested.telos",
+        "../../examples/go_enum.telos",
+        "../../examples/rust_enum.telos",
+        "../../examples/cryptocurrency.telos",
+        "../../examples/ffi_types.telos",
+    ];
+    for fixture in fixtures {
+        let (ok, first, stderr) = run(&["parse", fixture]);
+        assert!(ok, "parse {fixture} failed:\n{stderr}");
+        let tmp = write_temp(
+            &format!(
+                "telos_cli_roundtrip_{}_{}.telos",
+                std::process::id(),
+                fixture.replace(['/', '.'], "_")
+            ),
+            &first,
+        );
+        let (ok, second, stderr) = run(&["parse", tmp.to_str().unwrap()]);
+        let _ = std::fs::remove_file(&tmp);
+        assert!(
+            ok,
+            "re-parse of pretty-printed {fixture} failed:\n{stderr}\n{first}"
+        );
+        assert_eq!(
+            first, second,
+            "pretty-printer is not idempotent for {fixture}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `telos verify`: disjunction groups in JSON output.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn verify_json_reports_or_groups_for_disjunctions() {
+    let (_ok, stdout, stderr) = run(&["verify", "../../examples/disjunction.telos", "--json"]);
+    let _ = stderr;
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("verify --json is not valid JSON ({e}):\n{stdout}"));
+    assert!(
+        stdout.contains("or_group"),
+        "expected or_group entries for disjunctive contracts:\n{stdout}"
+    );
+    assert!(!v.is_null());
+}
+
+#[test]
+fn verify_rejects_unknown_solver() {
+    let (ok, _stdout, stderr) = run(&["verify", WALLET, "--solver", "bogus"]);
+    assert!(!ok, "unknown solver should fail");
+    assert!(
+        stderr.to_lowercase().contains("solver"),
+        "expected solver error:\n{stderr}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `telos verify-manifest`: source drift must be detected.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn verify_manifest_detects_source_drift() {
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("telos_cli_drift_{pid}"));
+    let src = std::env::temp_dir().join(format!("telos_cli_drift_src_{pid}.telos"));
+    std::fs::write(&src, std::fs::read_to_string(WALLET).unwrap()).unwrap();
+
+    let (ok, _, stderr) = run(&[
+        "build",
+        src.to_str().unwrap(),
+        "--out-dir",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "build should exit 0:\n{stderr}");
+    let manifest = dir.join("telos-proof.json");
+
+    // Edit the source after the manifest was written.
+    std::fs::write(
+        &src,
+        std::fs::read_to_string(&src).unwrap() + "\n// drifted\n",
+    )
+    .unwrap();
+
+    let (ok, stdout, stderr) = run(&[
+        "verify-manifest",
+        manifest.to_str().unwrap(),
+        src.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&src);
+    assert!(
+        !ok,
+        "verify-manifest should fail on drifted source:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("TAMPERED") && stderr.contains("source hash MISMATCH"),
+        "expected source-hash mismatch report:\n{stderr}"
+    );
+}
+
+#[test]
+fn verify_manifest_reports_missing_manifest() {
+    let (ok, _stdout, stderr) = run(&["verify-manifest", "does/not/exist.json", WALLET]);
+    assert!(!ok, "missing manifest should fail");
+    assert!(
+        stderr.contains("cannot read"),
+        "expected read error:\n{stderr}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `telos eject --func`: unknown function names are rejected up front.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn eject_rejects_unknown_function_name() {
+    let dir = std::env::temp_dir().join(format!("telos_cli_eject_missing_{}", std::process::id()));
+    let (ok, _stdout, stderr) = run(&[
+        "eject",
+        WALLET,
+        "--func",
+        "no_such_function",
+        "--out-dir",
+        dir.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!ok, "eject with unknown --func should fail");
+    assert!(
+        stderr.contains("no_such_function"),
+        "expected the missing name in the error:\n{stderr}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `telos completions`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn completions_emit_script_for_bash() {
+    let (ok, stdout, stderr) = run(&["completions", "bash"]);
+    assert!(ok, "completions bash should exit 0:\n{stderr}");
+    assert!(
+        stdout.contains("telos"),
+        "completion script should name the binary:\n{stdout}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `telos eject`: JSON output, eject-all, and the strict-rt gate.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn eject_json_outputs_valid_json() {
+    let dir = std::env::temp_dir().join(format!("telos_cli_eject_json_{}", std::process::id()));
+    let (ok, stdout, stderr) = run(&[
+        "eject",
+        "../../examples/eject.telos",
+        "--out-dir",
+        dir.to_str().unwrap(),
+        "--json",
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "eject --json should exit 0:\n{stderr}");
+    let _: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("eject --json is not valid JSON ({e}):\n{stdout}"));
+    assert!(
+        stdout.contains("withdraw"),
+        "expected ejected function:\n{stdout}"
+    );
+}
+
+#[test]
+fn eject_without_func_ejects_every_function() {
+    let dir = std::env::temp_dir().join(format!("telos_cli_eject_all_{}", std::process::id()));
+    let (ok, stdout, stderr) = run(&["eject", WALLET, "--out-dir", dir.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "eject without --func should exit 0:\n{stderr}");
+    assert!(
+        stdout.contains("Ejected 1 function(s)"),
+        "expected one function ejected:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("transfer"),
+        "expected transfer listed:\n{stdout}"
+    );
+}
+
+#[test]
+fn eject_strict_rt_fails_on_real_time_go_conflict() {
+    let path = write_temp(
+        "telos_cli_eject_strict_rt.telos",
+        "@boundary(real_time, network_io) module Ctrl { func tick(x: Int) { } }",
+    );
+    let dir = std::env::temp_dir().join(format!("telos_cli_eject_rt_{}", std::process::id()));
+    let (ok, _, stderr) = run(&[
+        "eject",
+        path.to_str().unwrap(),
+        "--out-dir",
+        dir.to_str().unwrap(),
+        "--strict-rt",
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !ok,
+        "eject --strict-rt should fail on real_time+Go conflict"
+    );
+    assert!(
+        stderr.contains("strict-rt"),
+        "expected strict-rt error:\n{stderr}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `telos project --json`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn project_json_outputs_valid_json() {
+    let dir = std::env::temp_dir().join(format!("telos_cli_project_json_{}", std::process::id()));
+    let (ok, stdout, stderr) = run(&[
+        "project",
+        WALLET,
+        "--out-dir",
+        dir.to_str().unwrap(),
+        "--json",
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "project --json should exit 0:\n{stderr}");
+    let _: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("project --json is not valid JSON ({e}):\n{stdout}"));
+}
+
+// ---------------------------------------------------------------------------
+// `telos verify`: a disjunction whose post-condition cannot hold must fail.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn verify_fails_on_unsatisfiable_disjunction_ensures() {
+    let path = write_temp(
+        &format!("telos_cli_bad_disjunction_{}.telos", std::process::id()),
+        "module Bad {\n    invariant Counter { v >= 0 }\n    \
+         func bump(c: Counter, flag: Int)\n        requires flag == 1 || flag == 2\n        \
+         ensures c.v >= 50 || c.v == 77\n    {\n        mutate state {\n            c.v += flag\n        }\n    }\n}\n",
+    );
+    let (ok, stdout, stderr) = run(&["verify", path.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        !ok,
+        "verify should fail:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("bump") || stdout.contains("counterexample"),
+        "expected failure details:\n{stdout}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `telos verify --watch`: re-runs after the source changes, then is stopped.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn verify_watch_reruns_after_source_change() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("telos_cli_watch_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("watched.telos");
+    std::fs::write(&src, std::fs::read_to_string(WALLET).unwrap()).unwrap();
+
+    let mut child = Command::new(BIN)
+        .args(["verify", src.to_str().unwrap(), "--watch"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("failed to spawn telos --watch");
+
+    // Let the watcher take its baseline, then modify the file.
+    std::thread::sleep(Duration::from_millis(800));
+    std::fs::write(
+        &src,
+        std::fs::read_to_string(&src).unwrap() + "\n// touched\n",
+    )
+    .unwrap();
+
+    // Wait until the re-run is reported, with a generous deadline.
+    let mut stdout_pipe = child.stdout.take().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut collected = String::new();
+    let mut buf = [0u8; 4096];
+    // Read in a helper thread so the deadline can be enforced.
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || loop {
+        match stdout_pipe.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    while Instant::now() < deadline && !collected.contains("change detected") {
+        if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(200)) {
+            collected.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        collected.contains("change detected"),
+        "expected a re-run after the edit, got:\n{collected}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `telos transpile --llm`: error paths that do not need a live API.
+// ---------------------------------------------------------------------------
+
+/// Run the binary with selected LLM env vars cleared or set for this child only.
+fn run_with_env(args: &[&str], env: &[(&str, &str)], remove: &[&str]) -> (bool, String, String) {
+    let mut cmd = Command::new(BIN);
+    cmd.args(args);
+    for k in remove {
+        cmd.env_remove(k);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("failed to run telos");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+#[test]
+fn transpile_llm_without_key_fails_clearly() {
+    let (ok, _stdout, stderr) = run_with_env(
+        &["transpile", WALLET, "--llm"],
+        &[],
+        &["TELAS_LLM_KEY", "TELAS_LLM_PROVIDER", "TELAS_LLM_URL"],
+    );
+    assert!(!ok, "transpile --llm without a key should fail");
+    if cfg!(feature = "llm") {
+        assert!(
+            stderr.contains("TELAS_LLM_KEY"),
+            "expected missing-key error:\n{stderr}"
+        );
+    } else {
+        assert!(
+            stderr.contains("llm` feature"),
+            "expected feature error:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn transpile_llm_rejects_unknown_provider() {
+    let (ok, _stdout, stderr) = run_with_env(
+        &["transpile", WALLET, "--llm"],
+        &[("TELAS_LLM_KEY", "k"), ("TELAS_LLM_PROVIDER", "bogus")],
+        &["TELAS_LLM_URL"],
+    );
+    assert!(!ok, "unknown provider should fail");
+    if cfg!(feature = "llm") {
+        assert!(
+            stderr.contains("unknown TELAS_LLM_PROVIDER 'bogus'"),
+            "expected provider error:\n{stderr}"
+        );
+    } else {
+        assert!(
+            stderr.contains("llm` feature"),
+            "expected feature error:\n{stderr}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `telos project`: Go toolchain steps.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn project_check_builds_dual_backend_with_go_and_cargo() {
+    let dir = std::env::temp_dir().join(format!("telos_cli_check_{}", std::process::id()));
+    let (ok, stdout, stderr) = run(&[
+        "project",
+        "../../examples/microservice.telos",
+        "--out-dir",
+        dir.to_str().unwrap(),
+        "--check",
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "project --check should succeed:\n{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("builds successfully"),
+        "expected success banner:\n{stdout}"
+    );
+}
+
+#[test]
+fn project_without_gofmt_warns_but_succeeds() {
+    let dir = std::env::temp_dir().join(format!("telos_cli_nogofmt_{}", std::process::id()));
+    let empty_path =
+        std::env::temp_dir().join(format!("telos_cli_empty_path_{}", std::process::id()));
+    std::fs::create_dir_all(&empty_path).unwrap();
+    // An empty PATH means gofmt cannot be found for this child process only.
+    let (ok, _stdout, stderr) = run_with_env(
+        &[
+            "project",
+            "../../examples/microservice.telos",
+            "--out-dir",
+            dir.to_str().unwrap(),
+        ],
+        &[("PATH", empty_path.to_str().unwrap())],
+        &[],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&empty_path);
+    assert!(ok, "project should still succeed without gofmt:\n{stderr}");
+    assert!(
+        stderr.contains("gofmt not found"),
+        "expected gofmt fallback note:\n{stderr}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `telos build`: mutation inside branches must produce compilable Rust.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn build_compiles_match_with_mutation_arms() {
+    let dir = std::env::temp_dir().join(format!("telos_cli_match_build_{}", std::process::id()));
+    let (ok, stdout, stderr) = run(&[
+        "build",
+        "../../examples/match_mutate.telos",
+        "--out-dir",
+        dir.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        ok,
+        "build of match_mutate.telos should exit 0:\n{stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("compiles successfully"), "{stdout}");
+}
+
+#[test]
+fn build_compiles_disjunctive_requires() {
+    let dir = std::env::temp_dir().join(format!("telos_cli_disj_build_{}", std::process::id()));
+    let (ok, stdout, stderr) = run(&[
+        "build",
+        "../../examples/disjunction.telos",
+        "--out-dir",
+        dir.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        ok,
+        "build of disjunction.telos should exit 0:\n{stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("compiles successfully"), "{stdout}");
+}
+
+#[test]
+fn transpile_succeeds_on_branch_split_examples() {
+    for fixture in [
+        "../../examples/disjunction.telos",
+        "../../examples/match_mutate.telos",
+    ] {
+        let (ok, _stdout, stderr) = run(&["transpile", fixture]);
+        assert!(ok, "transpile {fixture} should succeed:\n{stderr}");
+    }
+}
