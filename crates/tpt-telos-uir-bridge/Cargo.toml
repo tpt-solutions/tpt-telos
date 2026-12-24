@@ -37,10 +37,10 @@ tpt-telos-verifier = { path = "../tpt-telos-verifier", version = "0.3.0", option
 tpt-telos-ir = { path = "../tpt-telos-ir", version = "0.3.0", optional = true }
 
 # Sibling `tpt-uir` workspace (optional; pulled in by the `uir` feature). These are
-# cross-repo path deps; switch to git deps once `tpt-uir` is published.
-tpt-uir-core = { path = "../../../tpt-uir/crates/tpt-uir-core", features = ["serde"], optional = true }
-tpt-uir-dialects = { path = "../../../tpt-uir/crates/tpt-uir-dialects", optional = true }
-tpt-uir-serde = { path = "../../../tpt-uir/crates/tpt-uir-serde", features = ["std"], optional = true }
+# Path for local development; the registry version (0.1.0) is used when published.
+tpt-uir-core = { path = "../../../tpt-uir/crates/tpt-uir-core", version = "0.1.0", features = ["serde"], optional = true }
+tpt-uir-dialects = { path = "../../../tpt-uir/crates/tpt-uir-dialects", version = "0.1.0", optional = true }
+tpt-uir-serde = { path = "../../../tpt-uir/crates/tpt-uir-serde", version = "0.1.0", features = ["std"], optional = true }
 
 # Z3 SMT solver (optional; behind the `z3` feature).
 z3 = { version = "0.12", optional = true }
