@@ -72,29 +72,36 @@ pub fn analyze(text: &str) -> Result<Vec<FuncReport>, String> {
         let target = tpt_telos_router::route(&m.attributes).target.as_str();
         for item in &m.items {
             if let Item::Func(f) = item {
-                let problem = problems.iter().find(|p| p.func_name == f.name);
-                let (verified, failures, counterexamples) = match problem {
-                    Some(p) => {
-                        let r = tpt_telos_verifier::verify(p);
-                        let fails: Vec<String> = r
-                            .checks
-                            .iter()
-                            .filter(|c| !c.passed)
-                            .map(|c| c.description.clone())
-                            .collect();
-                        let ces: Vec<(String, std::collections::HashMap<String, i64>)> = r
-                            .checks
-                            .iter()
-                            .filter(|c| !c.passed)
-                            .filter_map(|c| {
-                                c.counterexample
-                                    .as_ref()
-                                    .map(|ce| (c.description.clone(), ce.clone()))
-                            })
-                            .collect();
-                        (r.all_passed, fails, ces)
+                // A function whose premises split into case branches yields one
+                // problem per branch (`name[branch i]`). It verifies only if
+                // every branch verifies, so judge all of them together.
+                let branch_prefix = format!("{}[branch ", f.name);
+                let branches: Vec<&tpt_telos_ir::VerificationProblem> = problems
+                    .iter()
+                    .filter(|p| p.func_name == f.name || p.func_name.starts_with(&branch_prefix))
+                    .collect();
+                let (verified, failures, counterexamples) = if branches.is_empty() {
+                    (true, Vec::new(), Vec::new())
+                } else {
+                    let mut all_passed = true;
+                    let mut fails: Vec<String> = Vec::new();
+                    let mut ces: Vec<(String, std::collections::HashMap<String, i64>)> = Vec::new();
+                    for problem in branches {
+                        let r = tpt_telos_verifier::verify(problem);
+                        all_passed &= r.all_passed;
+                        fails.extend(
+                            r.checks
+                                .iter()
+                                .filter(|c| !c.passed)
+                                .map(|c| c.description.clone()),
+                        );
+                        ces.extend(r.checks.iter().filter(|c| !c.passed).filter_map(|c| {
+                            c.counterexample
+                                .as_ref()
+                                .map(|ce| (c.description.clone(), ce.clone()))
+                        }));
                     }
-                    None => (true, Vec::new(), Vec::new()),
+                    (all_passed, fails, ces)
                 };
                 reports.push(FuncReport {
                     module: m.name.clone(),
@@ -322,15 +329,18 @@ pub fn code_actions(text: &str) -> Vec<QuickFix> {
             }
             let mut keys: Vec<_> = ce.keys().cloned().collect();
             keys.sort();
+            // The counterexample is a conjunction of equalities `a == x && b == y`.
+            // Its negation is a disjunction of inequalities `a != x || b != y`,
+            // which the language expresses directly (there is no `!` operator).
             let clause = keys
                 .iter()
-                .map(|k| format!("{} == {}", k, ce[k]))
+                .map(|k| format!("{} != {}", k, ce[k]))
                 .collect::<Vec<_>>()
-                .join(" && ");
+                .join(" || ");
             fixes.push(QuickFix {
                 title: format!("Add `requires` excluding counterexample for `{}`", desc),
                 line: r.line + 1,
-                new_text: format!("    requires !({})\n", clause),
+                new_text: format!("    requires {}\n", clause),
             });
         }
     }
