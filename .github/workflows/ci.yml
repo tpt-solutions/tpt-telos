@@ -48,12 +48,12 @@ jobs:
       # Generate an lcov report (uploaded as an artifact) and fail the build if
       # overall line coverage drops below the agreed threshold.
       #
-      # NOTE: the threshold (75%) is the project's agreed floor. Bump it
+      # NOTE: the threshold (80%) is the project's agreed floor. Bump it
       # upward as test coverage improves; do not lower it to make CI green.
       - name: Report coverage
         run: cargo llvm-cov --workspace --lcov --output-path lcov.info
       - name: Enforce coverage threshold
-        run: cargo llvm-cov --workspace --fail-under-lines 75
+        run: cargo llvm-cov --workspace --fail-under-lines 80
       - name: Upload coverage
         uses: actions/upload-artifact@v4
         with:

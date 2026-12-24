@@ -23,7 +23,7 @@ cargo test -p tpt-telos-verifier extended_tests    # run a specific test module/
 cargo test --workspace --features llm         # include the LLM-agent feature in the build/tests
 cargo fmt --all -- --check                    # CI formatting check
 cargo clippy --workspace --all-targets -- -D warnings   # CI lint check (matches RUSTFLAGS=-D warnings in CI)
-cargo llvm-cov --workspace --fail-under-lines 75         # CI coverage gate (75% floor; don't lower it)
+cargo llvm-cov --workspace --fail-under-lines 80         # CI coverage gate (80% floor; don't lower it)
 ```
 
 Running the compiled CLI directly (subcommands: `init | parse | verify | transpile | build | project
@@ -51,11 +51,11 @@ a saved manifest to detect drift.
 
 CI (`.github/workflows/ci.yml`) runs three jobs: format+clippy+test, a `feature-matrix` job building/
 testing/linting `--features llm` and `--features z3` separately, and a `cargo-llvm-cov` coverage job
-with an enforced 75% line-coverage floor.
+with an enforced 80% line-coverage floor.
 
 ## Workspace layout
 
-Eleven crates under `crates/` (currently version **0.2.0**, see `Cargo.toml` `[workspace.package]`), each with a focused responsibility in the pipeline:
+Twelve crates under `crates/` (currently version **0.2.0**, see `Cargo.toml` `[workspace.package]`), each with a focused responsibility in the pipeline:
 
 - **tpt-telos-parser** — hand-written lexer/parser/AST for `.telos` source. Grammar is the source of truth
   at `crates/tpt-telos-parser/src/grammar.ebnf`; keep it in sync with `lexer.rs`/`parser.rs`/`ast.rs` when
@@ -97,7 +97,7 @@ Eleven crates under `crates/` (currently version **0.2.0**, see `Cargo.toml` `[w
   (generate + verify), and `project.rs` to assemble a full buildable project tree (`Cargo.toml` +
   `go.mod` + FFI glue) routed per-module via `tpt-telos-router`.
 - **tpt-telos-lsp** — dependency-light JSON-RPC 2.0 LSP server over stdio (`Content-Length` framing):
-  diagnostics (with counterexamples), hover, `textDocument/codeAction` (quick-fix `requires !(...)`
+  diagnostics (with counterexamples), hover, `textDocument/codeAction` (quick-fix `requires a != x || b != y`
   suggestions derived from a failing check's counterexample), and custom `telos/verify` / `telos/eject`
   requests. Message handling (`analysis.rs`) is decoupled from stdio I/O for unit testing.
 - **tpt-telos** — the `telos` binary (clap). Thin orchestration layer over the crates above; also
@@ -112,6 +112,10 @@ Eleven crates under `crates/` (currently version **0.2.0**, see `Cargo.toml` `[w
    to contradiction-check named constraint groups without a library dependency), and a build step
     (`compile_project`/`compile_project_tempdir`) that reads back compiled artifact bytes. See
     `crates/tpt-telos-sdk/README.md`.
+- **out-telos-wasm** — `wasm-bindgen` bindings for the browser playground (`wasm-pack build
+  crates/out-telos-wasm --target web`). The logic lives in plain functions `parse_summary` /
+  `verify_summary` returning `serde_json::Value` so it is unit-tested natively; the `#[wasm_bindgen]`
+  exports are thin wrappers. It is a workspace member and compiles natively for CI.
 - **tpt-telos-uir-bridge** — the **Prover Bridge** for `tpt-uir` (Phase 4 of that repo). Consumes a
   TPT-UIR `Region` (serialized `.tptuir`) and formally proves each `tpt_memory` scope's
   `mem.alloc` totals stay within a per-scope physical-memory budget for all symbolic-dimension
@@ -147,11 +151,16 @@ historical snapshots** of an older TODO (they reference pre-rename crate paths l
 Do not delete, move, or "tidy" these files; leave them in place.
 
 - The LSP's `textDocument/codeAction` quick-fix only ever suggests excluding the exact counterexample
-  witness (`requires !(v1 == a && v2 == b && ...)`) — it's a starting point for the developer to
+  witness (`requires v1 != a || v2 != b || ...`; the language has no `!` operator) — it's a starting point for the developer to
   refine, not a guaranteed or general fix.
 - `--features z3` requires Z3's headers/library available at build time (`z3-sys`'s build script
   needs `z3.h` on the include path); it is not vendored, so this feature will fail to build on a
   machine without Z3 installed even though the default feature set is unaffected.
+  On Windows (verified with Z3 5.3.3 from scoop and LLVM 22) the build also needs:
+  `LIBCLANG_PATH=<llvm>/bin` (bindgen), `Z3_SYS_Z3_HEADER=<z3>/include/z3.h`,
+  `RUSTFLAGS="-L native=<z3>/bin"` so `libz3.lib` links, `RUSTDOCFLAGS` with the same `-L` for
+  doctests, and `<z3>/bin` on `PATH` so the test binaries find `libz3.dll`.
+  `crates/tpt-telos-verifier/tests/z3_backend.rs` exercises the backend.
 - Non-constant/symbolic array and slice indices are still rejected in contracts (only compile-time-
   constant indices are unrolled); full array theory remains out of scope.
 - `TODO.md`'s Phase `[x]` marks have been spot-checked once (see its "Re-audit Phase 6's `[x]` claims"
@@ -164,8 +173,9 @@ Do not delete, move, or "tidy" these files; leave them in place.
 
 ## Testing conventions
 
-Every crate has unit tests colocated in `src/` plus at least one integration test under `tests/`.
-`tpt-telos/tests/cli.rs` drives the actual binary end-to-end. `examples/*.telos` are fixtures used by
+Most crates have unit tests colocated in `src/` plus at least one integration test under `tests/`.
+`crates/tpt-telos-cli/tests/cli.rs` drives the actual binary end-to-end (including `--watch`, which
+is covered by spawning the process and killing it, so the loop's own lines do not show in coverage). `examples/*.telos` are fixtures used by
 integration tests (`wallet.telos`/`broken.telos` for pass/fail verification, `nested.telos` for nested
 struct fields, `microservice.telos` for dual-backend + FFI, `eject.telos` for the eject hatch). When
 fixing a bug, add a regression fixture under `examples/` and wire it into an existing or new
