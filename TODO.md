@@ -656,7 +656,9 @@ Phase 7 additions:
 > payload-carrying enum codegen.
 >
 > Correction to Phase 7: no Rust enum codegen existed, and Go enum codegen was unit-only. Enum
-> codegen for Go is added in this phase (below). Rust enum codegen is still not implemented.
+> codegen for Go is added in this phase (below). Rust enum codegen is added too: each enum
+> emits a Rust `enum` with struct-like variants (`render_enum_rust` in `codegen/src/lib.rs`;
+> fixture `examples/rust_enum.telos`; CLI test `rust_enum_fixture_generates_rust_enums_that_compile`).
 
 - [x] **LSP workspace symbol index** — `initialize` starts a background thread that scans `.telos`
   files under the workspace root (skips dot-dirs, `target`, `node_modules`; capped at 5000 files).

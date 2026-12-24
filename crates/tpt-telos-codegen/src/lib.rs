@@ -331,6 +331,13 @@ fn generate_module(
         out.push_str("}\n\n");
     }
 
+    // Enums: one Rust enum per declaration, struct-like variants.
+    for item in &module.items {
+        if let Item::Enum(ed) = item {
+            out.push_str(&render_enum_rust(ed, is_persistent));
+        }
+    }
+
     // Invariants as `impl` methods.
     for item in &module.items {
         if let Item::Invariant(inv) = item {
@@ -361,6 +368,30 @@ fn generate_module(
         }
     }
 
+    out
+}
+
+/// Render an enum as a Rust `enum`. Unit variants render as bare names; variants with
+/// fields render struct-like (`Name { f: T }`). Persistent modules derive serde, matching
+/// the structs above.
+fn render_enum_rust(ed: &EnumDef, persistent: bool) -> String {
+    let mut out = String::new();
+    if persistent {
+        out.push_str("#[derive(serde::Serialize, serde::Deserialize)]\n");
+    }
+    out.push_str(&format!("pub enum {} {{\n", ed.name));
+    for v in &ed.variants {
+        if v.fields.is_empty() {
+            out.push_str(&format!("    {},\n", v.name));
+            continue;
+        }
+        out.push_str(&format!("    {} {{\n", v.name));
+        for f in &v.fields {
+            out.push_str(&format!("        {}: {},\n", f.name, render_type(&f.ty)));
+        }
+        out.push_str("    },\n");
+    }
+    out.push_str("}\n\n");
     out
 }
 

@@ -549,3 +549,25 @@ fn go_enum_fixture_generates_tagged_unions_that_compile() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rust_enum_fixture_generates_rust_enums_that_compile() {
+    // Enums are emitted as Rust enums; `--check` compiles the generated Rust.
+    let dir = std::env::temp_dir().join(format!("telos_cli_rust_enum_{}", std::process::id()));
+    let (ok, stdout, stderr) = run(&[
+        "project",
+        "../../examples/rust_enum.telos",
+        "--out-dir",
+        dir.to_str().unwrap(),
+        "--check",
+    ]);
+    assert!(ok, "project --check should succeed:\n{stdout}\n{stderr}");
+    let rs = std::fs::read_to_string(dir.join("rust/src/lib.rs")).expect("lib.rs");
+    assert!(rs.contains("pub enum Entry {"), "missing Rust enum:\n{rs}");
+    assert!(
+        rs.contains("Deposit {\n        amount: i64,"),
+        "missing struct-like variant:\n{rs}"
+    );
+    assert!(rs.contains("    Closed,"), "missing unit variant:\n{rs}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

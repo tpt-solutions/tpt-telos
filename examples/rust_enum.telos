@@ -1,0 +1,19 @@
+// Enums in the Rust backend: each enum becomes a Rust `enum` with struct-like variants.
+// Routed to Rust by `cpu_bound`. Checked by `telos project examples/rust_enum.telos --check`.
+@boundary(cpu_bound)
+module Ledger {
+    enum Entry {
+        Deposit { amount: Int }
+        Withdrawal { amount: Int }
+        Closed
+    }
+
+    invariant Account {
+        balance >= 0
+    }
+
+    func settle(a: Account)
+        ensures a.balance >= 0
+    {
+    }
+}

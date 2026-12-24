@@ -42,4 +42,5 @@ with `wallet.telos` and `microservice.telos`, then read the domain-focused demos
 | `rate_limiter.telos` | Rate-limiter state machine verified through equality substitution. |
 | `quota.telos` | Quota tracker verified through equality substitution. |
 | `go_enum.telos` | Enums in a Go-routed module: tagged-union codegen (`XKind` discriminant plus one struct per variant). |
+| `rust_enum.telos` | Enums in a Rust-routed module: emitted as Rust `enum`s with struct-like variants. |
 | `ffi_types.telos` | FFI bridge with `Float64` parameters and nested structs, shared across a Rust module (`Pricing`) and a Go module (`Billing`). |
