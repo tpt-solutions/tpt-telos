@@ -7,6 +7,15 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Changed
+
+- The symbol index covers every `.telos` file in the workspace, not only open documents. It is capped at `MAX_INDEXED_FILES` (5,000) (`33a3580`).
+
+### Fixed
+
+- The quick fix wrote `requires !(...)`, which is not valid tpt-telos because the language has no `!` operator. It now writes `requires a != x || b != y` (`74589d2`).
+- Branch-split functions are judged on every branch, not only the first one (`74589d2`).
+
 ## [0.2.0] - 2026-08-12
 
 ### Added

@@ -7,6 +7,15 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- String literals render correctly in CLI output (`7d2f62c`).
+
+### Changed
+
+- `telos verify` groups checks by disjunction branch and takes the overall verdict from the verifier. JSON output gains `or_branch` and per-group verdicts, and checks are sorted so output is deterministic (`60d44cf`).
+- `--solver z3` enables exact-nonlinear mode in the IR, so nonlinear products are encoded exactly (`4037e90`, `2ecf98c`).
+
 ## [0.2.0] - 2026-08-12
 
 ### Added

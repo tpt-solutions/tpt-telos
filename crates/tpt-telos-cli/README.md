@@ -1,116 +1,139 @@
 # tpt-telos
 
-**tpt-telos** is a compiler for the *tpt-telos* language: a formally-specified,
-verification-first source language that lowers to both **Rust** and **Go** behind
-an automatic FFI bridge.
+The `telos` command-line tool for [tpt-telos](https://github.com/tpt-solutions/tpt-telos), a
+verification-first language that compiles to Rust and Go behind an automatic FFI bridge.
 
-The pipeline is:
+`tpt-telos` is the workspace's binary crate. It is a thin layer over the library crates, which do
+the real work.
+
+## Overview
+
+Every `func` carries `requires` and `ensures` contracts. The contracts are extracted to QF_LRA linear
+arithmetic and discharged by a self-contained Fourier–Motzkin solver, so no external Z3 is needed.
+Verified functions are then transpiled, routed to a backend, and emitted as Rust, Go, or Python code.
 
 ```
 parser → IR / constraint extraction → SMT-style verifier → agentic transpiler
-       → context router → Rust/Go codegen → FFI bridge → eject hatch → LSP
+       → context router → Rust / Go / Python codegen → FFI bridge → eject hatch → LSP
 ```
 
-Every `func` carries `requires`/`ensures` contracts that are extracted to
-**QF_LRA** linear arithmetic and discharged by a self-contained
-Fourier–Motzkin SMT-style solver — **no external Z3 dependency** is required to
-build or run.
-
-> **Status:** v1.2, Phase 7 and Phase 8 complete (see [`TODO.md`](TODO.md)).
-> Counterexamples are surfaced by `telos verify`/`build` and the LSP; structs,
-> enums, bounded `forall`/aggregates, disjunction, and modular `Call`/
-> `MethodCall` verification are all wired into `telos-ir`/`telos-codegen`.
-
-## Install
+## Installation
 
 ```sh
 cargo install tpt-telos
 ```
 
-Or build from this workspace:
+This installs the `telos` binary. To build from this workspace:
 
 ```sh
 cargo build --release -p tpt-telos
 ```
 
+## Commands
+
+| Command | Purpose |
+|---------|---------|
+| `init` | Scaffold a starter `.telos` file. Templates: `simple`, `dual-backend`, `eject`, `real-time`, `python-ml`, `cross-module`. |
+| `new` | Scaffold a project directory (a `.telos` module and a README) that `telos project --check` accepts directly. |
+| `parse` | Parse a file and print its AST. Supports `--json`. |
+| `verify` | Verify the contracts and report pass or fail, with a counterexample on failure. Supports `--json`, `--watch`, and `--solver`. |
+| `transpile` | Run the agentic transpiler and print the generated Rust, or write it with `--out`. |
+| `build` | Transpile and compile the generated Rust crate into `--out-dir`, writing `telos-proof.json`. |
+| `project` | Generate a Rust + Go (+ Python) project with the FFI bridge. `--check` also runs `cargo` and `go`. |
+| `eject` | Emit `@eject` functions as opaque Rust or Go blocks, each guarded by its contract. |
+| `verify-manifest` | Check a `telos-proof.json` against the current source, to detect drift. |
+| `fmt` | Reformat a `.telos` file canonically. Supports `--check` and `--stdout`. |
+| `doctor` | Check for the optional tools some commands use: `go`, `gofmt`, and Z3. |
+| `completions` | Print shell completions for bash, zsh, fish, PowerShell, or elvish. |
+| `lsp` | Run the language server over stdio. See [`tpt-telos-lsp`](../tpt-telos-lsp/README.md). |
+
+Run `telos <command> --help` for the full option list.
+
 ## Usage
 
 ```sh
-# Scaffold a starter module
+# Start a new module
 telos init --module MyModule --out my_module.telos
+telos init --template dual-backend --out service.telos
 
-# Parse and type/contract-check a .telos file
-telos parse  examples/wallet.telos
-
-# Run formal verification (requires/ensures → QF_LRA); prints a counterexample on FAIL
+# Inspect and check
+telos parse examples/wallet.telos
 telos verify examples/wallet.telos
+telos verify examples/wallet.telos --json      # machine-readable, for CI and editors
+telos verify examples/wallet.telos --watch     # re-verify on every change
+telos verify examples/wallet.telos --solver z3 # exact nonlinear arithmetic (needs --features z3)
 
-# Machine-readable output for CI/editors, or watch the file and re-verify on save
-telos verify examples/wallet.telos --json
-telos verify examples/wallet.telos --watch
-
-# Exact nonlinear arithmetic via Z3 (requires building with --features z3)
-telos verify examples/wallet.telos --solver z3
-
-# Transpile to a single self-contained Rust file
+# Generate code
 telos transpile examples/wallet.telos --out wallet.rs
-
-# Build a verified, compiling Rust crate (writes telos-proof.json alongside it)
 telos build examples/wallet.telos --out-dir ./gen
-
-# Generate a dual Rust+Go project with the FFI bridge
 telos project examples/microservice.telos --out-dir ./gen-project --check
+telos project examples/microservice.telos --check --strict-rt   # fail on real-time/Go conflicts
+telos eject examples/eject.telos --func withdraw
 
-# Fail the build if a real_time/zero_allocation module got routed to Go
-telos project examples/microservice.telos --check --strict-rt
-
-# Eject a function to a hand-tunable opaque block wrapped by a contract guard
-telos eject examples/microservice.telos --func withdraw
-
-# Re-hash source against a previously generated telos-proof.json to detect drift
+# Keep generated code honest
 telos verify-manifest gen/telos-proof.json examples/wallet.telos
 
-# Run the language server (JSON-RPC 2.0 over stdio)
-telos lsp
+# Tooling
+telos fmt examples/wallet.telos --check
+telos doctor
+telos completions bash > telos.bash
 ```
 
 ### LLM-backed agent
 
-By default the agentic transpiler runs the fully offline `StaticAgent`. To use a
-real LLM backend, build with the `llm` feature and pass `--llm`:
+By default the transpiler uses the offline `StaticAgent`. To use a language model, build with the
+`llm` feature and pass `--llm`:
 
 ```sh
 cargo run -p tpt-telos --features llm -- transpile examples/intent.telos --llm
 ```
 
-At runtime it needs `TELAS_LLM_KEY` and `TELAS_LLM_PROVIDER`
-(`openai` default | `ollama` | `openrouter` | `grok` | `anthropic`); optionally
-`TELAS_LLM_MODEL` / `TELAS_LLM_URL` / `TELAS_LLM_MAX_TOKENS`.
+At runtime it reads these environment variables:
 
-## Crates
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `TELAS_LLM_KEY` | yes | API key |
+| `TELAS_LLM_PROVIDER` | no | `openai` (default), `ollama`, `openrouter`, `grok`, or `anthropic` |
+| `TELAS_LLM_MODEL` | no | Model identifier |
+| `TELAS_LLM_URL` | no | Endpoint override |
+| `TELAS_LLM_MAX_TOKENS` | no | Token cap (Anthropic only) |
 
-| Crate           | Purpose                                                       |
-|-----------------|---------------------------------------------------------------|
-| `tpt-telos`     | The `telos` binary and CLI surface (incl. `init`/`verify-manifest`, `--json`/`--watch`/`--strict-rt`/`--solver`). |
-| `tpt-telos-parser`  | Lexer, parser, and AST.                                       |
-| `tpt-telos-ir`      | AST → IR lowering + QF_LRA constraint extraction, disjunction/DNF, bounded `forall`/aggregates, modular `Call`/`MethodCall` verification. |
-| `tpt-telos-verifier`| Self-contained Fourier–Motzkin SMT-style solver, plus an optional Z3 backend (`--features z3`) and a gRPC solver cluster. |
-| `tpt-telos-router`  | Classifies modules to Rust/Go/Python from `@boundary(...)`, storage class from `@state(...)`, and real-time/Go conflict warnings. |
-| `tpt-telos-agent`   | `CodeAgent` trait: `StaticAgent` + `LlmAgent` (behind `llm`). |
-| `tpt-telos-codegen` | Rust/Go/Python backends, FFI bridge, eject, project assembly, cryptographic proof manifest. |
-| `tpt-telos-lsp`     | JSON-RPC 2.0 language server over stdio (diagnostics, hover, quick-fix code actions, `telos/verify`, `telos/eject`). |
+Each candidate the model proposes goes through the same verifier as the offline agent's output, and
+each function's result records whether it passed.
+
+## Feature flags
+
+| Feature | Effect |
+|---------|--------|
+| `llm` | Enables `--llm` on `transpile`, `build`, `project`, and `eject` |
+| `z3` | Enables `--solver z3` for exact nonlinear arithmetic. Requires Z3 at build time. |
+
+## Crates in the workspace
+
+| Crate | Purpose |
+|-------|---------|
+| [`tpt-telos-parser`](../tpt-telos-parser/README.md) | Lexer, parser, and AST |
+| [`tpt-telos-ir`](../tpt-telos-ir/README.md) | AST lowering and QF_LRA constraint extraction |
+| [`tpt-telos-verifier`](../tpt-telos-verifier/README.md) | Fourier–Motzkin solver, with an optional Z3 backend |
+| [`tpt-telos-router`](../tpt-telos-router/README.md) | Routes modules to Rust, Go, or Python from `@boundary` and `@state` |
+| [`tpt-telos-agent`](../tpt-telos-agent/README.md) | The `CodeAgent` trait, `StaticAgent`, and `LlmAgent` |
+| [`tpt-telos-codegen`](../tpt-telos-codegen/README.md) | Rust, Go, and Python backends, FFI bridge, eject, and proof manifest |
+| [`tpt-telos-lsp`](../tpt-telos-lsp/README.md) | Language server over stdio |
+| [`tpt-telos-sdk`](../tpt-telos-sdk/README.md) | Library API over the whole pipeline |
+| [`tpt-telos-prove`](../tpt-telos-prove/README.md) | Standalone contradiction checker for constraint groups |
+| [`out-telos-wasm`](../out-telos-wasm/README.md) | WebAssembly bindings for the browser playground |
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for this crate. The workspace-wide history is in the repository's
+[CHANGELOG.md](https://github.com/tpt-solutions/tpt-telos/blob/master/CHANGELOG.md).
+
+## Contributing
+
+Contributions are accepted through GitHub Issues only; see
+[CONTRIBUTING.md](https://github.com/tpt-solutions/tpt-telos/blob/master/CONTRIBUTING.md).
 
 ## License
 
-Licensed under either of:
-
-- [MIT License](LICENSE-MIT)
-- [Apache License, Version 2.0](LICENSE-APACHE)
-
-at your option.
-
-### Contribution
-
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
-dual-licensed as above, without any additional terms or conditions.
+Licensed under either of [MIT](https://github.com/tpt-solutions/tpt-telos/blob/master/LICENSE-MIT)
+or [Apache-2.0](https://github.com/tpt-solutions/tpt-telos/blob/master/LICENSE-APACHE), at your option.
