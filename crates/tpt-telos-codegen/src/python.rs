@@ -217,33 +217,13 @@ fn render_py_func(f: &Func, stmts: &[Stmt], types: &TypeFields, int_type: &str) 
         out.push('\n');
     }
 
-    // Body.
+    // Body. A top-level `return` is covered by the scalar output below, so it is
+    // skipped here; every other statement is rendered, including nested ones.
     for stmt in stmts {
-        match stmt {
-            Stmt::MutateState(assigns) => {
-                for a in assigns {
-                    let lhs = render_assign_target_py(&a.target);
-                    let rhs = render_expr_py(&a.value);
-                    let op = match a.op {
-                        AssignOp::Set => "=",
-                        AssignOp::Add => "+=",
-                        AssignOp::Sub => "-=",
-                    };
-                    out.push_str(&format!("    {} {} {}\n", lhs, op, rhs));
-                }
-            }
-            Stmt::Assign(a) => {
-                let lhs = render_assign_target_py(&a.target);
-                let rhs = render_expr_py(&a.value);
-                let op = match a.op {
-                    AssignOp::Set => "=",
-                    AssignOp::Add => "+=",
-                    AssignOp::Sub => "-=",
-                };
-                out.push_str(&format!("    {} {} {}\n", lhs, op, rhs));
-            }
-            _ => {}
+        if matches!(stmt, Stmt::Return(_)) {
+            continue;
         }
+        render_py_stmt(stmt, 1, &mut out);
     }
 
     // Postcondition assertions.
@@ -265,6 +245,113 @@ fn render_py_func(f: &Func, stmts: &[Stmt], types: &TypeFields, int_type: &str) 
     }
 
     out
+}
+
+/// Render one statement at indentation `depth` (4 spaces per level).
+///
+/// Forms the Python backend cannot express faithfully are written as a
+/// `NotImplementedError` raise rather than dropped, so a generated function
+/// that reaches one fails loudly instead of silently skipping the effect.
+fn render_py_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
+    let pad = "    ".repeat(depth);
+    match stmt {
+        Stmt::MutateState(assigns) => {
+            for a in assigns {
+                out.push_str(&format!("{pad}{}\n", render_py_assign(a)));
+            }
+        }
+        Stmt::Assign(a) => out.push_str(&format!("{pad}{}\n", render_py_assign(a))),
+        Stmt::Let(l) => out.push_str(&format!(
+            "{pad}{} = {}\n",
+            py_safe(&l.name),
+            render_expr_py(&l.value)
+        )),
+        Stmt::If(is) => {
+            out.push_str(&format!("{pad}if {}:\n", render_expr_py(&is.condition)));
+            render_py_block(&is.then_body, depth + 1, out);
+            if let Some(else_body) = &is.else_body {
+                out.push_str(&format!("{pad}else:\n"));
+                render_py_block(else_body, depth + 1, out);
+            }
+        }
+        Stmt::Match(ms) => render_py_match(ms, depth, out),
+        Stmt::Return(Some(_)) | Stmt::Return(None) => out.push_str(&format!(
+            "{pad}raise NotImplementedError(\"telos: `return` inside a body is not supported by the Python backend\")\n"
+        )),
+        // A bare expression has no effect on state (see the AST docs).
+        Stmt::Expr(_) => {}
+    }
+}
+
+/// Render a nested block. An empty block still needs a body, so it gets `pass`.
+fn render_py_block(stmts: &[Stmt], depth: usize, out: &mut String) {
+    if stmts.is_empty() {
+        out.push_str(&format!("{}pass\n", "    ".repeat(depth)));
+        return;
+    }
+    for stmt in stmts {
+        render_py_stmt(stmt, depth, out);
+    }
+}
+
+/// Render `match` as an `if`/`elif`/`else` chain. Literal arms compare the
+/// scrutinee; a `_` or binding arm becomes the final `else`. Constructor
+/// patterns have no Python form here, so their arm raises when it is taken.
+fn render_py_match(ms: &MatchStmt, depth: usize, out: &mut String) {
+    let pad = "    ".repeat(depth);
+    let scrut = render_expr_py(&ms.scrutinee);
+    for (i, arm) in ms.arms.iter().enumerate() {
+        let body_pad = "    ".repeat(depth + 1);
+        let mut body_prefix = String::new();
+        let head = match &arm.pattern {
+            Pattern::Literal(n) => {
+                let kw = if i == 0 { "if" } else { "elif" };
+                format!("{kw} {scrut} == {n}:")
+            }
+            Pattern::Wildcard => {
+                if i == 0 {
+                    "if True:".to_string()
+                } else {
+                    "else:".to_string()
+                }
+            }
+            Pattern::Var(name) => {
+                body_prefix = format!("{body_pad}{} = {scrut}\n", py_safe(name));
+                if i == 0 {
+                    "if True:".to_string()
+                } else {
+                    "else:".to_string()
+                }
+            }
+            Pattern::Constructor(variant, _) => {
+                let kw = if i == 0 { "if" } else { "elif" };
+                body_prefix = format!(
+                    "{body_pad}raise NotImplementedError(\"telos: constructor pattern `{variant}` is not supported by the Python backend\")\n"
+                );
+                format!("{kw} True:")
+            }
+        };
+        out.push_str(&format!("{pad}{head}\n"));
+        out.push_str(&body_prefix);
+        render_py_block(&arm.body, depth + 1, out);
+        // Arms after a catch-all are unreachable, and an `elif` after `else:`
+        // would not be valid Python.
+        if matches!(arm.pattern, Pattern::Wildcard | Pattern::Var(_)) {
+            break;
+        }
+    }
+}
+
+/// One `mutate`/assignment line, e.g. `s.energy += delta`.
+fn render_py_assign(a: &Assign) -> String {
+    let lhs = render_assign_target_py(&a.target);
+    let rhs = render_expr_py(&a.value);
+    let op = match a.op {
+        AssignOp::Set => "=",
+        AssignOp::Add => "+=",
+        AssignOp::Sub => "-=",
+    };
+    format!("{lhs} {op} {rhs}")
 }
 
 /// Collect all `old(base.field)` references in a function's ensures clauses.
