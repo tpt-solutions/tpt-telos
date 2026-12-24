@@ -8,8 +8,11 @@ Tracks crate publication, dry-run results, and what is blocking the next release
   The `0.2.0` release commit is `b56d9e7`.
 - **Unreleased work:** 61 commits on `master` since `b56d9e7`. Several crates no longer
   compile against the published `0.2.0` of `tpt-telos-parser` (see [Blockers](#blockers)).
-- **Local workspace is bumped to `0.3.0`** (not yet published). `cargo test --workspace` and
-  `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- **0.3.0 is released.** All publishable crates were published to crates.io at `0.3.0` on
+  2026-12-25 in dependency order (parser, ir, verifier, router, agent, codegen, lsp, prove, sdk,
+  CLI `tpt-telos`, `tpt-telos-uir-bridge`). The release commit is `224d2b7`. `out-telos-wasm`
+  is `publish = false` and was not published.
+- Pre-publish checks: `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` passed.
 - `tpt-uir-core`, `tpt-uir-dialects`, `tpt-uir-serde` are on crates.io at `0.1.0`. The bridge
   now declares those versions alongside its local `path`, so it can be packaged.
 - **Publish order starts with `tpt-telos-parser` 0.3.0.** Its dry-run passes. The other crates
