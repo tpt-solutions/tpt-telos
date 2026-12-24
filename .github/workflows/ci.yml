@@ -122,7 +122,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check out sibling tpt-uir workspace
-        run: git clone --depth 1 https://github.com/tpt-solutions/tpt-uir.git ../../../tpt-uir
+        # The job's working directory is the repo root (the checkout). The bridge's
+        # manifest resolves `../../../tpt-uir` from crates/tpt-telos-uir-bridge, which is
+        # `../tpt-uir` from the repo root, so clone there.
+        run: git clone --depth 1 https://github.com/tpt-solutions/tpt-uir.git ../tpt-uir
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
