@@ -7,6 +7,26 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- Exact monomial terms on `Linear`, lowered only in exact-nonlinear mode (`set_exact_nonlinear`, enabled by `telos verify --solver z3`) (`2ecf98c`).
+- `sum` and `count` aggregates inside comparisons, unrolled over constant ranges. `min` and `max` are rejected with an explicit error (`8253f56`).
+- `match` statements whose arms mutate state are lowered, with one guarded branch per arm (`b19b604`).
+- `len()` on fixed-size arrays in contracts resolves to the declared length. `len()` on a slice is rejected, because its length is not known statically (`107c1b0`).
+- Slice lengths are symbols passed between callers, constant indices add an in-bounds obligation, and symbolic indices are accepted when a `requires` clause bounds them to at most 8 values (`edc7dd5`).
+- Boolean literals: `true` adds no premise, and `false` makes a branch unsatisfiable (`85f8aad`).
+- `@resource`-tagged fields populate `VerificationProblem::resource_accesses` with `AccessMode::Read` or `Write` (`7d2f62c`).
+
+### Changed
+
+- `!=` guards in `if` / `else` are lowered as disjunctions (`x < c` or `x > c`), one branch each. Match literals get one branch per literal (`84458b0`).
+- `!=` premises are rewritten to `<` / `>` disjunctions before lowering, so the solver actually uses them. The solver ignores `Ne` (`8f66f11`).
+
+### Fixed
+
+- An expression statement no longer assigns `0` to its target (`980a92f`).
+- A field assigned more than once on one path is refused. Repeated assignments with different values made the premises unsatisfiable, so every claim passed vacuously (`980a92f`).
+
 ## [0.2.0] - 2026-08-12
 
 ### Fixed

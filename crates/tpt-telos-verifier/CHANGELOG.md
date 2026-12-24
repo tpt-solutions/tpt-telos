@@ -7,6 +7,21 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- `equality_substitute`, a preprocessing step that removes variables defined by unit-coefficient equalities. It is exported from the crate root (`617999d`).
+- The Z3 backend encodes monomials exactly (`4037e90`).
+
+### Changed
+
+- The Fourier–Motzkin entry points refuse constraints that contain monomials, and fail closed rather than guessing (`4037e90`).
+
+### Fixed
+
+- A disjunction branch holds only when all of its checks hold. Previously `(A && B) || C` passed when only `A` held (`60d44cf`).
+- The solver backend is stored in a `OnceLock` rather than a `static mut`, which removes undefined behaviour under multi-threaded use (`617999d`).
+- The `z3` feature builds against the `z3` 0.12 API (`4037e90`).
+
 ## [0.2.0] - 2026-08-12
 
 ### Changed

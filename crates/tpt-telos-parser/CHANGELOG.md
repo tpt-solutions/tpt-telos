@@ -7,6 +7,19 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- `true` and `false` boolean literals in the lexer, parser, and AST (`85f8aad`).
+- `@resource(class = "...")` attributes on invariant and struct items, and string literals (`7d2f62c`).
+
+### Changed
+
+- `grammar.ebnf` header bumped to v0.2.0, with notes on booleans, match mutation, and array lengths (`7c42ae6`, `107c1b0`).
+
+### Fixed
+
+- A bare expression statement, including a function's trailing value, is now a `Stmt::Expr` with no effect on state. It was previously parsed as an assignment of `0` to its target, which added a false equation to the post-state (`980a92f`).
+
 ## [0.2.0] - 2026-08-12
 
 ### Added

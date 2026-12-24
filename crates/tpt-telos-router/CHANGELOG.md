@@ -7,6 +7,10 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Changed
+
+- Expanded the router's integration test suite (`tests/router.rs`), covering every boundary flag, the precedence order, all diagnostic kinds, and `@state(...)` parsing (`617999d`). No behaviour change.
+
 ## [0.2.0] - 2026-08-12
 
 ### Added

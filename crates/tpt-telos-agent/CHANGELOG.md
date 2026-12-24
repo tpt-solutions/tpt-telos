@@ -7,6 +7,18 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- `LlmAgent::openai_compatible` and `LlmAgent::anthropic` constructors. `LlmAgent::from_env` now calls them, so tests run without environment variables. The HTTP layer is covered by mock-server tests (`a7fc47e`).
+
+### Changed
+
+- Branch-split functions are verified branch by branch. A function verifies only when every branch does. `FuncOutcome::problem` is the first branch's problem, and `FuncOutcome::result` merges all branches' checks, so proof manifests report more checks for these functions (`f7296c4`).
+
+### Fixed
+
+- Branch-split functions (those with problems named `name[branch i]`) failed with an internal error, because the lookup used the exact function name. `disjunction.telos` and `match_mutate.telos` now transpile (`f7296c4`).
+
 ## [0.2.0] - 2026-08-12
 
 ### Added

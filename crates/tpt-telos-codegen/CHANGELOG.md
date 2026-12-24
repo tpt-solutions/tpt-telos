@@ -7,6 +7,22 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 
 ## [Unreleased]
 
+### Added
+
+- Rust `enum` declarations with struct-like variants. Persistent modules derive `serde` (`ff08696`).
+- The FFI bridge carries `Float64` parameters and nested struct fields, as IEEE-754 bit patterns. Go enums are emitted as tagged unions (`6c3a956`).
+- `@resource` accesses are included in the `telos-proof.json` manifest (`7d2f62c`).
+
+### Changed
+
+- The Python backend raises `NotImplementedError` for statements it cannot express, instead of silently dropping them. `match` becomes an `if` / `elif` / `else` chain (`613271d`).
+- The Go backend honours a declared `-> T` return type. The `int64` default applies only when no type is declared (`350ed33`).
+
+### Fixed
+
+- `mutate state` inside `if` and `match` arms is lowered. It was previously emitted as literal text, so such functions did not compile. Parameter mutability is also inferred across branches (`863ad18`).
+- A function declaring `-> i64` returns its trailing expression (`bfa9637`).
+
 ## [0.2.0] - 2026-08-12
 
 ### Added
