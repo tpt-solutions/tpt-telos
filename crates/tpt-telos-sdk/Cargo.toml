@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+documentation = "https://docs.rs/tpt-telos-sdk"
 description = "Programmatic orchestration API over the tpt-telos parse -> transpile -> codegen -> attest pipeline"
 keywords = ["verification", "compiler", "transpiler", "smt", "formal-methods"]
 categories = ["compilers", "development-tools"]

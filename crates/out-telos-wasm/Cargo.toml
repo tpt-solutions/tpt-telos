@@ -1,9 +1,16 @@
 [package]
 name = "out-telos-wasm"
-version = "0.2.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "WASM bindings for the tpt-telos parser and verifier (browser playground)"
-license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["wasm", "webassembly", "verification", "playground", "telos"]
+categories = ["wasm", "compilers"]
 publish = false
 
 [lib]

@@ -8,6 +8,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+documentation = "https://docs.rs/tpt-telos-prove"
 description = "Standalone contradiction-checker binary: prove named constraint groups consistent/contradictory without a .telos source file"
 keywords = ["verification", "smt", "formal-methods", "constraints"]
 categories = ["compilers", "development-tools", "command-line-utilities"]

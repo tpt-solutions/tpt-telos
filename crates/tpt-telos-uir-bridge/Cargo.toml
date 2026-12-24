@@ -8,6 +8,9 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+documentation = "https://docs.rs/tpt-telos-uir-bridge"
+keywords = ["tpt-uir", "memory", "smt", "formal-methods", "verification"]
+categories = ["compilers", "development-tools"]
 description = "TPT-UIR prover bridge: proves memory-allocation bounds of TPT-UIR regions with tpt-telos' SMT core (Phase 4 of tpt-uir)"
 
 [features]
