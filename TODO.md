@@ -673,6 +673,61 @@ Phase 7 additions:
   (`crates/tpt-telos-codegen/src/ffi.rs`; fixture `examples/ffi_types.telos`; tests in
   `crates/tpt-telos-codegen/tests/ffi_types.rs`)
 - [x] **Go payload-carrying enum variants** — each enum emits `XKind int` with iota constants,
-  one struct per variant, and a wrapper struct with a `Kind` field. Rust enum codegen is still
-  missing. (`crates/tpt-telos-codegen/src/go.rs`; fixture `examples/go_enum.telos`; CLI test
+  one struct per variant, and a wrapper struct with a `Kind` field. Rust enum codegen was
+  added in this phase too (see note above). (`crates/tpt-telos-codegen/src/go.rs`; fixture `examples/go_enum.telos`; CLI test
   `go_enum_fixture_generates_tagged_unions_that_compile`)
+
+## Phase 20: Lifting Contract Limits — Slice Length & Symbolic Indices (in progress, 2026-12-25)
+
+> Slice length, slice index obligations and bounded symbolic indices are implemented; the
+> tests and fixtures item and indexed writes are still open. Both limits were reproduced before this phase:
+> `func pick(data: [Int; 4], i: Int) requires i >= 0 && i < 4 ensures data[i] >= 0` fails with
+> "non-constant array index in contract is not supported", and `requires xs.len() == n` on a
+> `[Int]` parameter fails with "`xs.len()` is not statically known".
+>
+> Why it matters: the current model flattens a fixed array to one scalar per element
+> (`arr[2]` becomes field `arr.2`), so a symbolic index has no single field to read. Slices have
+> no length at all, so any contract over a slice is unverifiable.
+>
+> Decision for the owner: lift slice length first (recommended), symbolic indices second, and
+> defer indexed writes. Indexed assignment (`arr[i] = v`) was not checked in this pass.
+
+- [x] **Slice length as a symbolic input** — a `[T]` parameter's length is the variable `xs#len`
+  (the `#` cannot appear in source, so no clash), constrained to be non-negative. Every fixed-size
+  array parameter also pins `p#len == N` in `requires`, so a call can hand the length on. Calls
+  that pass a slice on use `collect_call_ensures`, which maps the callee's `p#len` to the caller's
+  `arg#len` for a parameter argument and rejects any other argument whose length the callee's
+  contract mentions. (`crates/tpt-telos-ir/src/extract.rs`, `resolve_array_lengths`,
+  `collect_call_ensures`; tests `crates/tpt-telos-verifier/tests/slice_length.rs`,
+  `crates/tpt-telos-ir/src/extract.rs` `slice_call_tests`; fixture `examples/slice_len.telos`.)
+  Limitation found while testing: contract-level calls do not lower to linear arithmetic
+  ("cannot be lowered"), and a body-level call's callee `ensures` does not reach the caller's
+  goals, so the call-passing path is covered by unit tests only, not by an end-to-end verify.
+- [x] **Out-of-bounds as an explicit obligation** — each constant index into a slice parameter
+  (`xs[2]`) adds the conclusion `xs#len >= 3`, which fails with a counterexample when the contract
+  does not establish it. Found on the lowered constraints (variables `xs.k`), so indices from
+  `forall` unrolling are covered too. Fixed-size arrays get no obligation. Limitation: the
+  obligation is attributed to the function's span, not the clause that contains the index.
+  (`crates/tpt-telos-ir/src/extract.rs`, `slice_index_obligations`; tests
+  `crates/tpt-telos-verifier/tests/slice_index.rs`; fixture `examples/slice_index.telos`.)
+- [x] **Bounded symbolic index by case split** — when `requires` bounds an `Int` parameter `i` to
+  a constant range of at most 8 values (`SYMBOLIC_INDEX_CAP`, lowered from the proposed 16 because
+  each `!=` guard multiplies the DNF), `arr[i]` is supported. Premises are rewritten to
+  `AND_k (i != k || E[i := k])`, which is exact for premises. Ensures are split per value instead:
+  one problem per `i == k` with the ensures stated at `k`, so the solver never has to case-split a
+  conclusion. Found while testing: a conclusion written as a conjunction of per-value disjunctions
+  was refuted even when every element was known, because the verifier accepts a disjunction group
+  when one branch holds, which is sound but incomplete. (`crates/tpt-telos-ir/src/extract.rs`,
+  `expand_symbolic_indices`, `ensures_index_cases`; tests
+  `crates/tpt-telos-verifier/tests/symbolic_index.rs`; fixture `examples/symbolic_index.telos`.)
+  Indexed writes and indices in `mutate state` bodies remain rejected.
+- [x] **Tests and fixtures** — passing fixtures `examples/slice_len.telos`, `examples/slice_index.telos`
+  and `examples/symbolic_index.telos`; failing fixtures `examples/slice_len_broken.telos`,
+  `examples/slice_index_broken.telos` and `examples/symbolic_index_broken.telos`, one per new
+  obligation or refuted case. IR shape tests in `crates/tpt-telos-ir/tests/phase20_fixtures.rs`;
+  CLI tests in `crates/tpt-telos-cli/tests/cli.rs` (Phase 20 section, plus the parse round-trip
+  list). The new fixtures are verification-only: `transpile` rejects them because their `ensures`
+  are inequalities on a slice or array element, which the static synthesizer cannot turn into a
+  body, so they are not wired into the transpile tests.
+- [ ] **Indexed writes (`arr[i] = v` in `mutate state`)** — deferred to a later phase. Needs its own
+  design for how an element update changes the flattened fields.
