@@ -51,5 +51,33 @@ fn multi_variable_witness_is_negated_with_or_of_inequalities() {
     );
 
     let fixed = apply(src, fixes[0].line, text);
-    analyze(&fixed).expect("suggested clause must parse");
+    let before = analyze(src).expect("original source parses");
+    let after = analyze(&fixed).expect("suggested clause must parse");
+
+    // The fix only promises to exclude the witness it came from. Every
+    // counterexample it was derived from must be gone after the clause is added.
+    for (desc, witness) in &before[0].counterexamples {
+        let still_present = after[0]
+            .counterexamples
+            .iter()
+            .any(|(d, ce)| d == desc && ce == witness);
+        assert!(
+            !still_present,
+            "witness {witness:?} for `{desc}` survived the quick-fix:\n{fixed}"
+        );
+    }
+}
+
+#[test]
+fn multi_variable_fix_removes_witness_but_not_every_failure() {
+    // `a + b != 7` fails on many points, so one excluded point is not a proof.
+    // The fix must narrow the failure, not claim the function now verifies.
+    let src = "module M {\n    func g(a: Int, b: Int)\n        ensures a + b != 7\n    { }\n}\n";
+    let fixes = code_actions(src);
+    let fixed = apply(src, fixes[0].line, &fixes[0].new_text);
+    let after = analyze(&fixed).expect("fixed source parses");
+    assert!(
+        !after[0].verified,
+        "one excluded point should not make `a + b != 7` verify:\n{fixed}"
+    );
 }
