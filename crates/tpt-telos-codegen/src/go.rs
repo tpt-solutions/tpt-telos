@@ -281,10 +281,12 @@ pub(crate) fn render_func_named(
     }
 
     let tail = tail_return_expr(f, stmts, &analysis.scalar_out);
-    let ret = if analysis.scalar_out.is_some() || tail.is_some() {
-        " int64"
-    } else {
-        ""
+    // A declared `-> T` is authoritative. Without one, a scalar output or a
+    // tail expression implies an `int64` result.
+    let ret = match &f.return_ty {
+        Some(declared) => format!(" {}", render_type_go(declared)),
+        None if analysis.scalar_out.is_some() || tail.is_some() => " int64".to_string(),
+        None => String::new(),
     };
 
     out.push_str(&format!("func {}({}){} {{\n", name, params.join(", "), ret));
@@ -342,16 +344,9 @@ pub(crate) fn render_func_named(
                 }
                 out.push_str("\t}\n");
             }
-            Stmt::Match(ms) => {
-                out.push_str(&format!("\tswitch {} {{\n", render_expr(&ms.scrutinee)));
-                for arm in &ms.arms {
-                    out.push_str(&format!("\tcase {}:\n", render_go_pattern(&arm.pattern)));
-                    for s in &arm.body {
-                        render_go_stmt_indented(s, &mut out, 2);
-                    }
-                }
-                out.push_str("\t}\n");
-            }
+            // Shares the nested renderer, so `_`/bindings become `default:`
+            // and arms after a catch-all are dropped.
+            Stmt::Match(_) => render_go_stmt_indented(stmt, &mut out, 1),
             Stmt::Return(e) => match e {
                 Some(expr) => out.push_str(&format!("\treturn {}\n", render_expr(expr))),
                 None => out.push_str("\treturn\n"),
@@ -558,19 +553,29 @@ fn render_go_stmt_indented(s: &Stmt, out: &mut String, indent: usize) {
             out.push_str(&format!("{}}}\n", prefix));
         }
         Stmt::Match(ms) => {
-            out.push_str(&format!(
-                "{}switch {} {{\n",
-                prefix,
-                render_expr(&ms.scrutinee)
-            ));
+            let scrut = render_expr(&ms.scrutinee);
+            out.push_str(&format!("{}switch {} {{\n", prefix, scrut));
             for arm in &ms.arms {
-                out.push_str(&format!(
-                    "{}case {}:\n",
-                    prefix,
-                    render_go_pattern(&arm.pattern)
-                ));
+                // `_` and a binding are catch-alls: Go spells them `default:`
+                // (`case _:` is not valid Go). A binding also names the scrutinee.
+                match &arm.pattern {
+                    Pattern::Wildcard => out.push_str(&format!("{}default:\n", prefix)),
+                    Pattern::Var(name) => {
+                        out.push_str(&format!("{}default:\n", prefix));
+                        out.push_str(&format!("{}\t{} := {}\n", prefix, name, scrut));
+                        out.push_str(&format!("{}\t_ = {}\n", prefix, name));
+                    }
+                    other => {
+                        out.push_str(&format!("{}case {}:\n", prefix, render_go_pattern(other)))
+                    }
+                }
                 for s in &arm.body {
                     render_go_stmt_indented(s, out, indent + 1);
+                }
+                // Arms after a catch-all are unreachable. Stopping here keeps
+                // `default` last, which Go requires of a single default clause.
+                if matches!(arm.pattern, Pattern::Wildcard | Pattern::Var(_)) {
+                    break;
                 }
             }
             out.push_str(&format!("{}}}\n", prefix));
