@@ -827,6 +827,42 @@ fn negate_dnf(dnf: &[Vec<Constraint>]) -> Vec<Vec<Constraint>> {
     result
 }
 
+/// Rewrite a `requires` clause so that `a != b` atoms become `a < b || a > b`.
+///
+/// The solver ignores `Ne` premises (it cannot use them as facts without a
+/// case split), so a premise `x != 3` would silently contribute nothing and
+/// `ensures x != 3` could never be proven from `requires x != 3`. The two forms
+/// are equivalent, and `||` in a premise is already split into independent
+/// branches, so the rewrite keeps the verification sound and complete for this
+/// case. Only the `&&`/`||` structure is traversed; other forms are unchanged.
+fn expand_ne_premise(e: &Expr) -> Expr {
+    match e {
+        Expr::Bin {
+            op: BinOp::Ne,
+            lhs,
+            rhs,
+        } => Expr::Bin {
+            op: BinOp::Or,
+            lhs: Box::new(Expr::Bin {
+                op: BinOp::Lt,
+                lhs: lhs.clone(),
+                rhs: rhs.clone(),
+            }),
+            rhs: Box::new(Expr::Bin {
+                op: BinOp::Gt,
+                lhs: lhs.clone(),
+                rhs: rhs.clone(),
+            }),
+        },
+        Expr::Bin { op, lhs, rhs } if matches!(op, BinOp::And | BinOp::Or) => Expr::Bin {
+            op: *op,
+            lhs: Box::new(expand_ne_premise(lhs)),
+            rhs: Box::new(expand_ne_premise(rhs)),
+        },
+        other => other.clone(),
+    }
+}
+
 /// Negate a single relation as one constraint (`x R y` -> `x (not R) y`).
 /// Unlike `solver::negate` (which splits `Eq`'s negation into `Lt || Gt`
 /// because the solver needs concrete leaf relations to check unsatisfiability
@@ -1642,7 +1678,7 @@ fn build_problems(
     // branches: {a, c} and {b, c}.
     let mut premise_dnf: Vec<Vec<Constraint>> = vec![vec![]];
     for r in &func.requires {
-        let branches = to_constraints_dnf(r, &pre_fn, &var_fn)?;
+        let branches = to_constraints_dnf(&expand_ne_premise(r), &pre_fn, &var_fn)?;
         premise_dnf = combine_dnf(&premise_dnf, &branches);
     }
 
