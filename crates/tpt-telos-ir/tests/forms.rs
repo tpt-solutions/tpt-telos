@@ -118,11 +118,9 @@ fn array_length_and_constant_index_lower() {
 }
 
 #[test]
-fn slice_length_is_rejected() {
-    rejected_with(
-        "module M { func f(xs: [Int]) ensures xs.len() >= 0 { } }",
-        "len",
-    );
+fn slice_length_lowers_as_a_symbol() {
+    // Phase 20: a slice's length is a symbolic, non-negative input rather than a rejection.
+    lowers("module M { func f(xs: [Int]) ensures xs.len() >= 0 { } }");
 }
 
 #[test]

@@ -49,7 +49,9 @@ module M {
 }
 
 #[test]
-fn len_on_slice_is_rejected() {
+fn len_on_slice_is_symbolic_not_rejected() {
+    // A slice's length is an unknown input (Phase 20), so pinning it to a constant is
+    // refuted rather than rejected: the caller may pass a slice of any length.
     let src = r#"
 module M {
     func f(data: [Int])
@@ -58,10 +60,5 @@ module M {
     }
 }
 "#;
-    let modules = parse(src).expect("parse");
-    let err = extract(&modules).unwrap_err();
-    assert!(
-        err.contains("not statically known"),
-        "unexpected error: {err}"
-    );
+    assert!(!verify_src(src));
 }

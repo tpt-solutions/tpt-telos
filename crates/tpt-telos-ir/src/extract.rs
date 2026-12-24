@@ -801,6 +801,10 @@ fn substitute_var(expr: &Expr, var: &str, replacement: &Expr) -> Expr {
             lo: Box::new(substitute_var(lo, var, replacement)),
             hi: Box::new(substitute_var(hi, var, replacement)),
         },
+        Expr::Index(i) => Expr::Index(IndexExpr {
+            receiver: Box::new(substitute_var(&i.receiver, var, replacement)),
+            index: Box::new(substitute_var(&i.index, var, replacement)),
+        }),
         other => other.clone(),
     }
 }
@@ -1384,16 +1388,30 @@ fn resolve_array_lengths(modules: &[Module]) -> Result<Vec<Module>, String> {
     for module in &mut out {
         for item in &mut module.items {
             let Item::Func(f) = item else { continue };
-            let mut lengths: HashMap<String, usize> = HashMap::new();
+            // What `path.len()` means in this function's contracts: a constant for a
+            // fixed-size array, or the symbolic length variable for a slice parameter.
+            let mut lengths: HashMap<String, Expr> = HashMap::new();
+            // Facts about the parameters' lengths, conjoined to `requires`. Every array
+            // parameter's length variable is pinned, so a call site can pass it on (see
+            // `collect_call_ensures`); a slice length is also non-negative.
+            let mut length_facts: Vec<Expr> = Vec::new();
             for p in &f.params {
                 match &p.ty {
                     Type::Array(_, n) => {
-                        lengths.insert(p.name.clone(), *n);
+                        lengths.insert(p.name.clone(), Expr::Int(*n as i64));
+                        length_facts.push(len_fact(&p.name, BinOp::Eq, *n as i64));
+                    }
+                    Type::Slice(_) => {
+                        lengths.insert(p.name.clone(), Expr::Var(len_symbol(&p.name)));
+                        length_facts.push(len_fact(&p.name, BinOp::Ge, 0));
                     }
                     Type::Named(sname) => {
                         for fd in struct_fields.get(sname).into_iter().flatten() {
                             if let Type::Array(_, n) = &fd.ty {
-                                lengths.insert(format!("{}.{}", p.name, fd.name), *n);
+                                lengths.insert(
+                                    format!("{}.{}", p.name, fd.name),
+                                    Expr::Int(*n as i64),
+                                );
                             }
                         }
                     }
@@ -1403,9 +1421,294 @@ fn resolve_array_lengths(modules: &[Module]) -> Result<Vec<Module>, String> {
             for e in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
                 *e = resolve_len_expr(e, &lengths)?;
             }
+            f.requires.extend(length_facts);
         }
     }
     Ok(out)
+}
+
+/// One obligation per constant index into a slice parameter that appears in `constraints`.
+///
+/// A lowered `xs[k]` is the variable `xs.k`, so a variable of that form whose base is a slice
+/// parameter needs `xs#len >= k + 1`. Each distinct `(slice, k)` yields one conclusion.
+fn slice_index_obligations<'a>(
+    constraints: impl Iterator<Item = &'a Constraint>,
+    slices: &HashSet<String>,
+    location: Span,
+) -> Vec<Conclusion> {
+    let mut accesses: std::collections::BTreeSet<(String, i64)> = Default::default();
+    for Constraint(lin, _) in constraints {
+        for (name, _) in &lin.terms {
+            let Some((base, index)) = name.rsplit_once('.') else {
+                continue;
+            };
+            if !slices.contains(base) {
+                continue;
+            }
+            if let Ok(k) = index.parse::<i64>() {
+                accesses.insert((base.to_string(), k));
+            }
+        }
+    }
+    accesses
+        .into_iter()
+        .map(|(base, k)| Conclusion {
+            description: format!(
+                "index `{base}[{k}]` is within the slice (length >= {})",
+                k + 1
+            ),
+            constraint: Constraint(
+                Linear::var(&len_symbol(&base)).sub(&Linear::constant_only(k + 1)),
+                Relation::Ge,
+            ),
+            is_ensures: false,
+            is_approximation: false,
+            location,
+            or_group: None,
+            or_branch: None,
+        })
+        .collect()
+}
+
+/// The largest number of values a symbolic index may range over. A clause is split into one
+/// case per value, and each `!=` guard adds branches to the DNF, so the cost grows quickly.
+const SYMBOLIC_INDEX_CAP: i64 = 8;
+
+/// Rewrite symbolic indices `arr[i]` in `requires` clauses, for an `Int` parameter `i` that
+/// `requires` bounds to a range of at most [`SYMBOLIC_INDEX_CAP`] values.
+///
+/// A premise `E` that indexes with `i` becomes `AND over k in lo..hi of (i != k || E[i := k])`.
+/// This is exact for premises, since each premise branch is a separate case. Ensures are not
+/// rewritten here: a disjunction in a conclusion would only be checked as "some branch holds",
+/// which refutes true claims, so ensures are split per value by [`ensures_index_cases`] instead.
+/// Indices with no bounds, or over the cap, are left alone so lowering still rejects them with
+/// "non-constant array index".
+fn expand_symbolic_indices(modules: &[Module]) -> Vec<Module> {
+    let mut out = modules.to_vec();
+    for module in &mut out {
+        for item in &mut module.items {
+            let Item::Func(f) = item else { continue };
+            let bounds = int_param_bounds(f);
+            if bounds.is_empty() {
+                continue;
+            }
+            // Ensures are not rewritten here: they are split per value by `ensures_index_cases`.
+            // Only conjuncts that index with a bounded variable are rewritten; the bound facts
+            // themselves are kept, because `ensures_index_cases` reads them back.
+            for clause in f.requires.iter_mut() {
+                let conjuncts: Vec<Expr> = {
+                    let mut parts = Vec::new();
+                    flatten_and(clause, &mut parts);
+                    parts.into_iter().cloned().collect()
+                };
+                let rewritten: Vec<Expr> = conjuncts
+                    .into_iter()
+                    .map(|mut part| {
+                        for (var, (lo, hi)) in &bounds {
+                            if hi.saturating_sub(*lo) <= SYMBOLIC_INDEX_CAP
+                                && contains_index_of(&part, var)
+                            {
+                                part = split_on_index(&part, var, *lo, *hi);
+                            }
+                        }
+                        part
+                    })
+                    .collect();
+                *clause = rewritten
+                    .into_iter()
+                    .reduce(|acc, part| Expr::Bin {
+                        op: BinOp::And,
+                        lhs: Box::new(acc),
+                        rhs: Box::new(part),
+                    })
+                    .expect("a requires clause has at least one conjunct");
+            }
+        }
+    }
+    out
+}
+
+/// The constant range `[lo, hi)` that the top-level `requires` conjuncts give each `Int`
+/// parameter, when both a lower and an upper bound are present.
+fn int_param_bounds(f: &Func) -> HashMap<String, (i64, i64)> {
+    let ints: HashSet<&str> = f
+        .params
+        .iter()
+        .filter(|p| p.ty.name() == "Int")
+        .map(|p| p.name.as_str())
+        .collect();
+    let mut conjuncts: Vec<&Expr> = Vec::new();
+    for r in &f.requires {
+        flatten_and(r, &mut conjuncts);
+    }
+    let mut lo: HashMap<String, i64> = HashMap::new();
+    let mut hi: HashMap<String, i64> = HashMap::new();
+    for c in conjuncts {
+        let Expr::Bin { op, lhs, rhs } = c else {
+            continue;
+        };
+        // Normalise to `var OP constant`.
+        let (var, op, k) = match (&**lhs, &**rhs) {
+            (Expr::Var(v), Expr::Int(k)) => (v.as_str(), *op, *k),
+            (Expr::Int(k), Expr::Var(v)) => (v.as_str(), flip_comparison(*op), *k),
+            _ => continue,
+        };
+        if !ints.contains(var) {
+            continue;
+        }
+        let raise = |m: &mut HashMap<String, i64>, to: i64| {
+            let e = m.entry(var.to_string()).or_insert(to);
+            *e = (*e).max(to);
+        };
+        let lower = |m: &mut HashMap<String, i64>, to: i64| {
+            let e = m.entry(var.to_string()).or_insert(to);
+            *e = (*e).min(to);
+        };
+        // `k + 1` can overflow at the extreme of the range. Dropping that bound either removes
+        // the range (so nothing is expanded and lowering rejects the index) or widens it (so more
+        // cases are checked). Both are stricter than the source, never a false pass.
+        let k_plus_one = k.checked_add(1);
+        match op {
+            BinOp::Ge => raise(&mut lo, k),
+            BinOp::Gt => {
+                if let Some(v) = k_plus_one {
+                    raise(&mut lo, v);
+                }
+            }
+            BinOp::Le => {
+                if let Some(v) = k_plus_one {
+                    lower(&mut hi, v);
+                }
+            }
+            BinOp::Lt => lower(&mut hi, k),
+            BinOp::Eq => {
+                raise(&mut lo, k);
+                if let Some(v) = k_plus_one {
+                    lower(&mut hi, v);
+                }
+            }
+            _ => {}
+        }
+    }
+    lo.into_iter()
+        .filter_map(|(v, l)| hi.get(&v).map(|h| (v, (l, *h))))
+        .filter(|(_, (l, h))| h > l && h.saturating_sub(*l) <= SYMBOLIC_INDEX_CAP)
+        .collect()
+}
+
+/// Flip a comparison so that `c op v` reads as `v flip(op) c`.
+fn flip_comparison(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
+/// Push each conjunct of a `&&` tree onto `out`.
+fn flatten_and<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match e {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => {
+            flatten_and(lhs, out);
+            flatten_and(rhs, out);
+        }
+        other => out.push(other),
+    }
+}
+
+/// Whether `e` contains an index `_[var]` whose index is exactly the variable `var`.
+fn contains_index_of(e: &Expr, var: &str) -> bool {
+    let go = |x: &Expr| contains_index_of(x, var);
+    match e {
+        Expr::Index(i) => matches!(&*i.index, Expr::Var(v) if v == var) || go(&i.receiver),
+        Expr::Old(x) | Expr::Unary { expr: x, .. } => go(x),
+        Expr::Bin { lhs, rhs, .. } => go(lhs) || go(rhs),
+        Expr::Call(c) => c.args.iter().any(go),
+        Expr::MethodCall(m) => go(&m.receiver) || m.args.iter().any(go),
+        Expr::Aggregate(a) => a.args.iter().any(go),
+        // Other forms are left alone: if they hide a symbolic index, lowering rejects it.
+        _ => false,
+    }
+}
+
+/// The most index cases one function's ensures may split into. Beyond this the index is left
+/// symbolic and lowering rejects it, rather than verifying a very large case analysis.
+const SYMBOLIC_CASE_CAP: usize = 64;
+
+/// The value assignments the ensures of `f` are verified under, one problem per assignment.
+///
+/// Each index variable the ensures use with a bounded range contributes one dimension; the
+/// result is their Cartesian product. A problem for assignment `{i: k}` assumes `i == k` and
+/// states the ensures with `i` replaced by `k`, so no disjunction is left for the solver to
+/// case-split. With no symbolic index this is a single empty assignment.
+fn ensures_index_cases(f: &Func) -> Vec<Vec<(String, i64)>> {
+    let mut vars: Vec<(String, (i64, i64))> = int_param_bounds(f)
+        .into_iter()
+        .filter(|(v, _)| f.ensures.iter().any(|e| contains_index_of(e, v)))
+        .collect();
+    vars.sort();
+    let mut cases: Vec<Vec<(String, i64)>> = vec![Vec::new()];
+    for (var, (lo, hi)) in vars {
+        if cases.len().saturating_mul((hi - lo) as usize) > SYMBOLIC_CASE_CAP {
+            // Too many cases: leave the index symbolic so lowering rejects it.
+            return vec![Vec::new()];
+        }
+        cases = cases
+            .iter()
+            .flat_map(|case| {
+                (lo..hi).map({
+                    let var = var.clone();
+                    move |k| {
+                        let mut next = case.clone();
+                        next.push((var.clone(), k));
+                        next
+                    }
+                })
+            })
+            .collect();
+    }
+    cases
+}
+
+/// `AND over k in lo..hi of (var != k || e[var := k])`, see [`expand_symbolic_indices`].
+fn split_on_index(e: &Expr, var: &str, lo: i64, hi: i64) -> Expr {
+    (lo..hi)
+        .map(|k| Expr::Bin {
+            op: BinOp::Or,
+            lhs: Box::new(Expr::Bin {
+                op: BinOp::Ne,
+                lhs: Box::new(Expr::Var(var.to_string())),
+                rhs: Box::new(Expr::Int(k)),
+            }),
+            rhs: Box::new(substitute_var(e, var, &Expr::Int(k))),
+        })
+        .reduce(|acc, case| Expr::Bin {
+            op: BinOp::And,
+            lhs: Box::new(acc),
+            rhs: Box::new(case),
+        })
+        .expect("bounded range is non-empty")
+}
+
+/// The variable that stands for the length of the parameter `name`. The `#` cannot
+/// appear in a source identifier, so it never clashes with a user variable.
+fn len_symbol(name: &str) -> String {
+    format!("{name}#len")
+}
+
+/// The fact `len(name) <op> value`, as an expression over [`len_symbol`].
+fn len_fact(name: &str, op: BinOp, value: i64) -> Expr {
+    Expr::Bin {
+        op,
+        lhs: Box::new(Expr::Var(len_symbol(name))),
+        rhs: Box::new(Expr::Int(value)),
+    }
 }
 
 /// The dotted path of a variable or field expression, e.g. `buf.data`.
@@ -1419,15 +1722,15 @@ fn expr_path(expr: &Expr) -> Option<String> {
 }
 
 /// Rewrite every `path.len()` in `expr` to an integer literal (see [`resolve_array_lengths`]).
-fn resolve_len_expr(expr: &Expr, lengths: &HashMap<String, usize>) -> Result<Expr, String> {
+fn resolve_len_expr(expr: &Expr, lengths: &HashMap<String, Expr>) -> Result<Expr, String> {
     let go = |e: &Expr| resolve_len_expr(e, lengths);
     // The length of the array at `path`, or an error naming the unresolved `path.len()`.
     let length_of = |path: &str| -> Result<Expr, String> {
         match lengths.get(path) {
-            Some(n) => Ok(Expr::Int(*n as i64)),
+            Some(n) => Ok(n.clone()),
             None => Err(format!(
-                "`{path}.len()` is not statically known: only fixed-size arrays `[T; N]` \
-                 (parameters or struct fields) have a length in contracts"
+                "`{path}.len()` is not statically known: only array parameters `[T; N]` or \
+                 `[T]`, and fixed-size array struct fields, have a length in contracts"
             )),
         }
     };
@@ -1504,7 +1807,7 @@ fn resolve_len_expr(expr: &Expr, lengths: &HashMap<String, usize>) -> Result<Exp
 }
 
 pub fn extract(modules: &[Module]) -> Result<Vec<VerificationProblem>, String> {
-    let modules = &resolve_array_lengths(modules)?;
+    let modules = &expand_symbolic_indices(&resolve_array_lengths(modules)?);
     let mut invariants: HashMap<String, &Invariant> = HashMap::new();
     // Fields declared by each invariant-bearing type, derived from the bare
     // variable names used in the invariant's constraints (e.g. `Wallet {
@@ -1586,6 +1889,31 @@ fn collect_call_ensures(
                         let mut substituted = ensures.clone();
                         for (param, arg) in callee.params.iter().zip(&c.args) {
                             substituted = substitute_var(&substituted, &param.name, arg);
+                            // A slice parameter's length symbol must follow the argument.
+                            // Only a parameter name can be mapped; any other argument
+                            // would leave the callee's symbol free, and it could alias a
+                            // caller variable of the same name.
+                            if matches!(param.ty, Type::Slice(_)) {
+                                let sym = len_symbol(&param.name);
+                                let mut mentioned = HashSet::new();
+                                collect_vars(&substituted, &mut mentioned);
+                                if mentioned.contains(&sym) {
+                                    let Expr::Var(arg_name) = arg else {
+                                        return Err(format!(
+                                            "the length of `{}` passed to `{}` is not \
+                                             statically known: pass a parameter to a slice \
+                                             parameter whose length a contract uses",
+                                            pretty(arg),
+                                            c.func
+                                        ));
+                                    };
+                                    substituted = substitute_var(
+                                        &substituted,
+                                        &sym,
+                                        &Expr::Var(len_symbol(arg_name)),
+                                    );
+                                }
+                            }
                         }
                         // Convert to constraints and add as premises.
                         let constraints = to_constraints(&substituted, field_fn, var_fn)?;
@@ -1861,102 +2189,241 @@ fn build_problems(
 
     // Build one VerificationProblem per DNF branch.
     let mut problems = Vec::new();
-    for (idx, premises) in premise_dnf.iter().enumerate() {
-        let premise_bounds = collect_var_bounds(premises);
+    // Symbolic-index cases for the ensures: each problem assumes one value per index variable and
+    // states the ensures at that value (see `ensures_index_cases`).
+    let index_cases = ensures_index_cases(func);
+    let case_ensures: Vec<Vec<Expr>> = index_cases
+        .iter()
+        .map(|case| {
+            func.ensures
+                .iter()
+                .map(|e| {
+                    case.iter().fold(e.clone(), |acc, (var, k)| {
+                        substitute_var(&acc, var, &Expr::Int(*k))
+                    })
+                })
+                .collect()
+        })
+        .collect();
+    for (idx, base_premises) in premise_dnf.iter().enumerate() {
+        for (case, ensures) in index_cases.iter().zip(&case_ensures) {
+            let mut premises: Vec<Constraint> = base_premises.clone();
+            for (var, k) in case {
+                premises.push(Constraint(
+                    Linear::var(var).sub(&Linear::constant_only(*k)),
+                    Relation::Eq,
+                ));
+            }
+            let premise_bounds = collect_var_bounds(&premises);
 
-        // conclusions: ensures + exit invariants
-        let mut conclusions: Vec<Conclusion> = Vec::new();
-        let mut next_or_group: usize = 0;
-        for (i, e) in func.ensures.iter().enumerate() {
-            let mut approximated = false;
-            let dnf = to_constraints_bounded_dnf(
-                e,
-                &post_fn,
-                &var_fn,
-                &premise_bounds,
-                &mut approximated,
-            )?;
-            let location = func.ensures_spans.get(i).copied().unwrap_or(func.span);
-            if dnf.len() == 1 {
-                // Single branch (conjunction) — one conclusion.
-                for c in &dnf[0] {
-                    conclusions.push(Conclusion {
-                        description: format!("ensures: {}", pretty(e)),
-                        constraint: c.clone(),
-                        is_ensures: true,
-                        is_approximation: approximated,
-                        location,
-                        or_group: None,
-                        or_branch: None,
-                    });
-                }
-            } else {
-                // Disjunction: each branch is an alternative. At least one
-                // branch must be entailed. We track them with a shared
-                // `or_group` id so the verifier knows they form a disjunction.
-                let group_id = next_or_group;
-                next_or_group += 1;
-                for (branch_idx, branch) in dnf.iter().enumerate() {
-                    for c in branch {
+            // conclusions: ensures + exit invariants
+            let mut conclusions: Vec<Conclusion> = Vec::new();
+            let mut next_or_group: usize = 0;
+            for (i, e) in ensures.iter().enumerate() {
+                let mut approximated = false;
+                let dnf = to_constraints_bounded_dnf(
+                    e,
+                    &post_fn,
+                    &var_fn,
+                    &premise_bounds,
+                    &mut approximated,
+                )?;
+                let location = func.ensures_spans.get(i).copied().unwrap_or(func.span);
+                if dnf.len() == 1 {
+                    // Single branch (conjunction) — one conclusion.
+                    for c in &dnf[0] {
                         conclusions.push(Conclusion {
-                            description: format!("ensures: {} [branch {}]", pretty(e), branch_idx),
+                            description: format!("ensures: {}", pretty(e)),
                             constraint: c.clone(),
                             is_ensures: true,
-                            is_approximation: approximated,
-                            location,
-                            or_group: Some(group_id),
-                            or_branch: Some(branch_idx),
-                        });
-                    }
-                }
-            }
-        }
-        for p in &func.params {
-            if let Some(inv) = invariants.get(p.ty.name()) {
-                for (j, c) in inv.constraints.iter().enumerate() {
-                    let inst = instantiate(c, &p.name);
-                    let mut approximated = false;
-                    let cs = to_constraints_bounded(
-                        &inst,
-                        &post_fn,
-                        &var_fn,
-                        &premise_bounds,
-                        &mut approximated,
-                    )?;
-                    let location = inv.constraint_spans.get(j).copied().unwrap_or(inv.span);
-                    for c2 in cs {
-                        conclusions.push(Conclusion {
-                            description: format!(
-                                "invariant {} maintained: {}",
-                                inv.name,
-                                pretty(&inst)
-                            ),
-                            constraint: c2,
-                            is_ensures: false,
                             is_approximation: approximated,
                             location,
                             or_group: None,
                             or_branch: None,
                         });
                     }
+                } else {
+                    // Disjunction: each branch is an alternative. At least one
+                    // branch must be entailed. We track them with a shared
+                    // `or_group` id so the verifier knows they form a disjunction.
+                    let group_id = next_or_group;
+                    next_or_group += 1;
+                    for (branch_idx, branch) in dnf.iter().enumerate() {
+                        for c in branch {
+                            conclusions.push(Conclusion {
+                                description: format!(
+                                    "ensures: {} [branch {}]",
+                                    pretty(e),
+                                    branch_idx
+                                ),
+                                constraint: c.clone(),
+                                is_ensures: true,
+                                is_approximation: approximated,
+                                location,
+                                or_group: Some(group_id),
+                                or_branch: Some(branch_idx),
+                            });
+                        }
+                    }
                 }
             }
+            for p in &func.params {
+                if let Some(inv) = invariants.get(p.ty.name()) {
+                    for (j, c) in inv.constraints.iter().enumerate() {
+                        let inst = instantiate(c, &p.name);
+                        let mut approximated = false;
+                        let cs = to_constraints_bounded(
+                            &inst,
+                            &post_fn,
+                            &var_fn,
+                            &premise_bounds,
+                            &mut approximated,
+                        )?;
+                        let location = inv.constraint_spans.get(j).copied().unwrap_or(inv.span);
+                        for c2 in cs {
+                            conclusions.push(Conclusion {
+                                description: format!(
+                                    "invariant {} maintained: {}",
+                                    inv.name,
+                                    pretty(&inst)
+                                ),
+                                constraint: c2,
+                                is_ensures: false,
+                                is_approximation: approximated,
+                                location,
+                                or_group: None,
+                                or_branch: None,
+                            });
+                        }
+                    }
+                }
+            }
+
+            let func_name = if premise_dnf.len() == 1 {
+                func.name.clone()
+            } else {
+                format!("{}[branch {}]", func.name, idx)
+            };
+
+            // Obligations: each constant index into a slice parameter must be in bounds. Found on
+            // the lowered constraints, so indices produced by `forall` unrolling or call
+            // substitution are covered too.
+            let slices: HashSet<String> = func
+                .params
+                .iter()
+                .filter(|p| matches!(p.ty, Type::Slice(_)))
+                .map(|p| p.name.clone())
+                .collect();
+            let obligations = slice_index_obligations(
+                premises
+                    .iter()
+                    .chain(conclusions.iter().map(|c| &c.constraint)),
+                &slices,
+                func.span,
+            );
+            conclusions.extend(obligations);
+
+            problems.push(VerificationProblem {
+                func_name,
+                func_span: func.span,
+                premises: premises.clone(),
+                conclusions,
+                resource_accesses: resource_accesses.clone(),
+            });
         }
-
-        let func_name = if premise_dnf.len() == 1 {
-            func.name.clone()
-        } else {
-            format!("{}[branch {}]", func.name, idx)
-        };
-
-        problems.push(VerificationProblem {
-            func_name,
-            func_span: func.span,
-            premises: premises.clone(),
-            conclusions,
-            resource_accesses: resource_accesses.clone(),
-        });
     }
 
     Ok(problems)
+}
+
+#[cfg(test)]
+mod slice_call_tests {
+    //! Call-site handling of slice lengths (Phase 20). `collect_call_ensures` is tested
+    //! directly, because contract-level calls do not yet lower to linear arithmetic, so
+    //! no end-to-end verification reaches this path.
+    use super::*;
+
+    /// The call premises that the `caller` function's first `requires` clause produces.
+    fn call_premises(src: &str) -> Result<Vec<Constraint>, String> {
+        let modules = tpt_telos_parser::parse(src).expect("parse");
+        let resolved = resolve_array_lengths(&modules)?;
+        let mut func_specs: HashMap<String, &Func> = HashMap::new();
+        for item in resolved.iter().flat_map(|m| m.items.iter()) {
+            if let Item::Func(f) = item {
+                func_specs.insert(f.name.clone(), f);
+            }
+        }
+        let caller = *func_specs.get("caller").expect("caller in source");
+        let pre_fn = |b: &str, f: &str| pre_field(b, f);
+        let var_fn = |n: &str| n.to_string();
+        let mut premises = Vec::new();
+        let mut visited = HashSet::new();
+        collect_call_ensures(
+            &caller.requires[0],
+            &func_specs,
+            &mut premises,
+            &mut visited,
+            &pre_fn,
+            &var_fn,
+        )?;
+        Ok(premises)
+    }
+
+    fn mentions(premises: &[Constraint], name: &str) -> bool {
+        premises
+            .iter()
+            .any(|Constraint(lin, _)| lin.terms.iter().any(|(v, _)| v == name))
+    }
+
+    const SIZED: &str = r#"
+module M {
+    func sized(a: [Int]) -> Int
+        ensures a.len() == 3
+    {
+    }
+"#;
+
+    #[test]
+    fn parameter_argument_hands_its_length_symbol_to_the_callee_fact() {
+        let src = format!(
+            "{SIZED}
+    func caller(xs: [Int]) -> Int
+        requires sized(xs) >= 0
+    {{
+    }}
+}}
+"
+        );
+        let premises = call_premises(&src).expect("premises");
+        assert!(
+            mentions(&premises, "xs#len"),
+            "xs#len should be in the premise"
+        );
+        assert!(
+            !mentions(&premises, "a#len"),
+            "callee symbol must be substituted"
+        );
+    }
+
+    #[test]
+    fn field_argument_to_a_length_using_slice_is_rejected() {
+        // `b.items` has no symbol to hand over, so its length cannot be tracked.
+        let src = format!(
+            "{SIZED}
+    struct Bag {{
+        items: [Int; 2]
+    }}
+    func caller(b: Bag) -> Int
+        requires sized(b.items) >= 0
+    {{
+    }}
+}}
+"
+        );
+        let err = call_premises(&src).expect_err("field argument should be rejected");
+        assert!(
+            err.contains("not statically known"),
+            "unexpected error: {err}"
+        );
+    }
 }
