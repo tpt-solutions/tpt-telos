@@ -48,3 +48,21 @@ pub fn set_solver_backend(backend: SolverBackend) {
 pub fn solver_backend() -> SolverBackend {
     SOLVER_BACKEND.get().copied().unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{set_solver_backend, solver_backend, SolverBackend};
+
+    #[test]
+    fn default_backend_is_fourier_motzkin() {
+        assert_eq!(SolverBackend::default(), SolverBackend::FourierMotzkin);
+    }
+
+    #[test]
+    fn set_then_get_reports_the_configured_backend() {
+        // The backend is process-global and set-once; the default is also
+        // Fourier-Motzkin, so setting it here cannot change other tests.
+        set_solver_backend(SolverBackend::FourierMotzkin);
+        assert_eq!(solver_backend(), SolverBackend::FourierMotzkin);
+    }
+}
