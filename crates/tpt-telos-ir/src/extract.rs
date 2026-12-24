@@ -543,19 +543,35 @@ fn to_constraints_dnf(
             // Wildcard/Var/Constructor arms fall through without a premise.
             let scrutinee_lin = linearize(&m.scrutinee, field_fn, var_fn);
             let mut out = Vec::new();
+            // Literals of the arms seen so far. A catch-all arm is taken only when
+            // none of them matched, so its premise excludes each of these values.
+            let mut earlier_literals: Vec<i64> = Vec::new();
             for arm in &m.arms {
                 let arm_branches = to_constraints_dnf(&arm.expr, field_fn, var_fn)?;
-                match &arm.pattern {
-                    tpt_telos_parser::ast::Pattern::Literal(n) => {
-                        if let Ok(ref s) = scrutinee_lin {
-                            let diff = s.sub(&Linear::constant_only(*n));
-                            let premise_dnf = vec![vec![Constraint(diff, Relation::Eq)]];
-                            out.extend(combine_dnf(&premise_dnf, &arm_branches));
-                        } else {
-                            out.extend(arm_branches);
-                        }
+                match (&arm.pattern, &scrutinee_lin) {
+                    (tpt_telos_parser::ast::Pattern::Literal(n), Ok(s)) => {
+                        let diff = s.sub(&Linear::constant_only(*n));
+                        let premise_dnf = vec![vec![Constraint(diff, Relation::Eq)]];
+                        out.extend(combine_dnf(&premise_dnf, &arm_branches));
+                        earlier_literals.push(*n);
                     }
-                    _ => out.extend(arm_branches),
+                    (tpt_telos_parser::ast::Pattern::Literal(_), Err(_)) => {
+                        out.extend(arm_branches);
+                    }
+                    (_, Ok(s)) => {
+                        // `s != v` for each earlier literal `v`, each side as its own branch.
+                        let mut premise_dnf: Vec<Vec<Constraint>> = vec![vec![]];
+                        for v in &earlier_literals {
+                            let diff = s.sub(&Linear::constant_only(*v));
+                            let ne_dnf = vec![
+                                vec![Constraint(diff.clone(), Relation::Lt)],
+                                vec![Constraint(diff, Relation::Gt)],
+                            ];
+                            premise_dnf = combine_dnf(&premise_dnf, &ne_dnf);
+                        }
+                        out.extend(combine_dnf(&premise_dnf, &arm_branches));
+                    }
+                    (_, Err(_)) => out.extend(arm_branches),
                 }
             }
             if out.is_empty() {
@@ -882,6 +898,38 @@ fn negate_relation(rel: &Relation) -> Relation {
     }
 }
 
+/// Rewrite one `if`/`else` guard as a disjunction of constraints the solver can use.
+/// The solver drops `!=` premises, so `x != c` becomes `x < c` or `x > c`, one
+/// alternative each. Every other relation is a single alternative.
+fn ne_alternatives(c: Constraint) -> Vec<Vec<Constraint>> {
+    let Constraint(lin, rel) = c;
+    match rel {
+        Relation::Ne => vec![
+            vec![Constraint(lin.clone(), Relation::Lt)],
+            vec![Constraint(lin, Relation::Gt)],
+        ],
+        other => vec![vec![Constraint(lin, other)]],
+    }
+}
+
+/// Extend each incoming branch once per guard alternative. Branch order is
+/// preserved: all alternatives of one incoming branch sit next to each other.
+fn guard_branches(incoming: &[BodyBranch], alternatives: &[Vec<Constraint>]) -> Vec<BodyBranch> {
+    let mut out = Vec::with_capacity(incoming.len() * alternatives.len());
+    for b in incoming {
+        for alt in alternatives {
+            let mut extra_premises = b.extra_premises.clone();
+            extra_premises.extend(alt.iter().cloned());
+            out.push(BodyBranch {
+                extra_premises,
+                mutations: b.mutations.clone(),
+                assigned: b.assigned.clone(),
+            });
+        }
+    }
+    out
+}
+
 /// One branch of a function body's mutation analysis: the extra premises
 /// that characterize when this branch is taken (from `if`/`else` guards),
 /// the mutation constraints it applies, and the set of fields it assigns.
@@ -995,33 +1043,15 @@ fn process_body_stmts(
                 let cond_c = Constraint(diff.clone(), rel);
                 let not_cond_c = Constraint(diff.clone(), not_rel);
 
-                let mut then_branches: Vec<BodyBranch> = branches
-                    .iter()
-                    .map(|b| BodyBranch {
-                        extra_premises: {
-                            let mut p = b.extra_premises.clone();
-                            p.push(cond_c.clone());
-                            p
-                        },
-                        mutations: b.mutations.clone(),
-                        assigned: b.assigned.clone(),
-                    })
-                    .collect();
+                // Each guard may expand into several alternatives (a `!=` guard
+                // becomes `< ` or `>`), and every alternative is its own branch.
+                let mut then_branches: Vec<BodyBranch> =
+                    guard_branches(&branches, &ne_alternatives(cond_c));
                 then_branches =
                     process_body_stmts(&if_stmt.then_body, then_branches, field_fn, var_fn)?;
 
-                let else_branches: Vec<BodyBranch> = branches
-                    .iter()
-                    .map(|b| BodyBranch {
-                        extra_premises: {
-                            let mut p = b.extra_premises.clone();
-                            p.push(not_cond_c.clone());
-                            p
-                        },
-                        mutations: b.mutations.clone(),
-                        assigned: b.assigned.clone(),
-                    })
-                    .collect();
+                let else_branches: Vec<BodyBranch> =
+                    guard_branches(&branches, &ne_alternatives(not_cond_c));
                 let else_branches = process_body_stmts(
                     if_stmt.else_body.as_deref().unwrap_or(&[]),
                     else_branches,
