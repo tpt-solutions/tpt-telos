@@ -202,34 +202,43 @@ pub fn prove_tptuir_bytes(
 }
 
 #[cfg(feature = "z3")]
+use z3::{
+    ast::{Ast, Int},
+    Context,
+};
+
+#[cfg(feature = "z3")]
 fn solve_z3(
     total: &SizeExpr,
     limit: i64,
     global_bounds: &[Constraint],
 ) -> Option<HashMap<String, i64>> {
-    use z3::{ast::Int, Config, Context, SatResult, Solver};
+    use z3::{Config, SatResult, Solver};
 
     let cfg = Config::new();
     let ctx = Context::new(&cfg);
     let solver = Solver::new(&ctx);
     let zero = Int::from_i64(&ctx, 0);
 
+    // z3 0.12's `Int` has no `PartialOrd`/`<=` operators: comparisons are the
+    // inherent `le`/`lt`/`ge`/`gt` methods, which return a `Bool` AST.
     for c in global_bounds {
         let ast = z3_constraint(&ctx, c);
-        match c.1 {
-            Relation::Le => solver.assert(&(ast <= zero.clone())),
-            Relation::Lt => solver.assert(&(ast < zero.clone())),
-            Relation::Ge => solver.assert(&(ast >= zero.clone())),
-            Relation::Gt => solver.assert(&(ast > zero.clone())),
-            Relation::Eq => solver.assert(&ast._eq(&zero.clone())),
-            Relation::Ne => solver.assert(&ast._eq(&zero.clone()).not()),
-        }
+        let constraint = match c.1 {
+            Relation::Le => ast.le(&zero),
+            Relation::Lt => ast.lt(&zero),
+            Relation::Ge => ast.ge(&zero),
+            Relation::Gt => ast.gt(&zero),
+            Relation::Eq => ast._eq(&zero),
+            Relation::Ne => !ast._eq(&zero),
+        };
+        solver.assert(&constraint);
     }
 
     // over-budget branch: total >= limit + 1
     let tot = total.to_z3(&ctx);
     let rhs = Int::from_i64(&ctx, limit + 1);
-    solver.assert(&(tot >= rhs));
+    solver.assert(&tot.ge(&rhs));
 
     if solver.check() != SatResult::Sat {
         return None;
@@ -255,7 +264,7 @@ fn z3_constraint<'a>(ctx: &'a Context, c: &Constraint) -> Int<'a> {
     let mut expr = Int::from_i64(ctx, lin.constant);
     for (var, coeff) in &lin.terms {
         let var_ast = Int::new_const(ctx, var.as_str());
-        expr = expr + var_ast * *coeff;
+        expr += var_ast * *coeff;
     }
     expr
 }
@@ -382,6 +391,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "z3"))]
     #[test]
     fn symbolic_inconclusive_without_z3_when_nonlinear() {
         // Two symbolic dims -> nonlinear (n*m) byte size. Without Z3, inconclusive.
@@ -399,6 +409,37 @@ mod tests {
         match res {
             ProofResult::Inconclusive { .. } => {}
             other => panic!("expected Inconclusive without z3, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "z3")]
+    #[test]
+    fn symbolic_nonlinear_decided_by_z3() {
+        // Same nonlinear (n*m) size as above; with Z3 the overflow is decided and
+        // the witness must actually exceed the budget: 4*n*m > 1000.
+        let ops = vec![tensor_op(
+            1,
+            ScalarType::F32,
+            vec![
+                Dimension::Symbolic("n".to_string()),
+                Dimension::Symbolic("m".to_string()),
+            ],
+            "s0",
+        )];
+        let region = region_with(ops);
+        let res = prove_memory_bounds(&region, &MemoryLimits::with_default(1000));
+        match res {
+            ProofResult::Counterexample {
+                model,
+                total_bytes,
+                limit_bytes,
+                ..
+            } => {
+                assert_eq!(limit_bytes, 1000);
+                assert!(total_bytes > 1000);
+                assert_eq!(total_bytes, 4 * model["n"] * model["m"]);
+            }
+            other => panic!("expected Counterexample with z3, got {other:?}"),
         }
     }
 

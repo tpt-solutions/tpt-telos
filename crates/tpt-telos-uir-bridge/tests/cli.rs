@@ -84,6 +84,7 @@ fn cli_reports_counterexample() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[cfg(not(feature = "z3"))]
 #[test]
 fn cli_reports_inconclusive_for_nonlinear() {
     // Two symbolic dims -> nonlinear size; without Z3 -> inconclusive.

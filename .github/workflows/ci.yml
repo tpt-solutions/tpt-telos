@@ -150,7 +150,8 @@ jobs:
       - name: Check crate count and version labels match Cargo.toml
         run: |
           set -euo pipefail
-          version="$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
+          # Strip CR: Cargo.toml is committed with CRLF line endings.
+          version="$(grep -m1 '^version = ' Cargo.toml | tr -d '\r' | sed 's/version = "\(.*\)"/\1/')"
           echo "workspace version: $version"
 
           # The grammar header must track the workspace version (v<version>).
