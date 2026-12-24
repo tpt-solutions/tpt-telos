@@ -60,10 +60,12 @@ jobs:
           name: coverage
           path: lcov.info
 
+  # Gating: a broken playground build fails the pipeline. The crate's logic is
+  # unit-tested natively in the `test` job; this job checks that it still builds
+  # for the browser target and that wasm-bindgen can produce the JS package.
   wasm:
     name: WASM build (out-telos-wasm)
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
