@@ -115,13 +115,17 @@ pub struct FuncOutcome {
 
 const MAX_ITERS: usize = 8;
 
-/// Build the verification problem for a candidate body by substituting it into
+/// Build the verification problems for a candidate body by substituting it into
 /// the module (preserving the module's invariants and routing metadata).
-fn problem_for(
+///
+/// A function whose premises split into case branches (an `if`/`match` in the
+/// body, or a `||` in `requires`) yields one problem per branch, named
+/// `name[branch i]`. All of them belong to the function, so all are returned.
+fn problems_for(
     module: &Module,
     func_idx: usize,
     stmts: &[Stmt],
-) -> Result<VerificationProblem, String> {
+) -> Result<Vec<VerificationProblem>, String> {
     let mut module = module.clone();
     module.items[func_idx] = match &module.items[func_idx] {
         Item::Func(f) => {
@@ -132,16 +136,48 @@ fn problem_for(
         }
         other => other.clone(),
     };
-    let problems = extract(&[module.clone()])?;
-    problems
+    let name = module.items[func_idx].func_name().to_string();
+    let branch_prefix = format!("{name}[branch ");
+    let problems: Vec<VerificationProblem> = extract(&[module.clone()])?
         .into_iter()
-        .find(|p| p.func_name == module.items[func_idx].func_name())
-        .ok_or_else(|| {
-            format!(
-                "internal error: no verification problem extracted for function '{}'",
-                module.items[func_idx].func_name()
-            )
-        })
+        .filter(|p| p.func_name == name || p.func_name.starts_with(&branch_prefix))
+        .collect();
+    if problems.is_empty() {
+        return Err(format!(
+            "internal error: no verification problem extracted for function '{name}'"
+        ));
+    }
+    Ok(problems)
+}
+
+/// Verify every branch problem of one function. The function holds only if
+/// every branch holds, so the checks of all branches are merged into one
+/// result. The counterexample, if any, comes from the first failing branch.
+fn verify_function(
+    func_name: &str,
+    problems: &[VerificationProblem],
+) -> (VerificationResult, Option<Model>) {
+    let mut checks = Vec::new();
+    let mut all_passed = true;
+    let mut counterexample_found = None;
+    for problem in problems {
+        let result = verify(problem);
+        if !result.all_passed {
+            all_passed = false;
+            if counterexample_found.is_none() {
+                counterexample_found = find_counterexample(problem, &result);
+            }
+        }
+        checks.extend(result.checks);
+    }
+    (
+        VerificationResult {
+            func_name: func_name.to_string(),
+            checks,
+            all_passed,
+        },
+        counterexample_found,
+    )
 }
 
 fn find_counterexample(
@@ -207,8 +243,8 @@ pub fn transpile_func(
     let mut iterations = Vec::new();
 
     for iter in 0..MAX_ITERS {
-        let problem = problem_for(module, func_idx, &candidate.stmts)?;
-        let result = verify(&problem);
+        let problems = problems_for(module, func_idx, &candidate.stmts)?;
+        let (result, ce) = verify_function(&func.name, &problems);
         let passed = result.all_passed;
 
         iterations.push(LoopStep {
@@ -220,11 +256,7 @@ pub fn transpile_func(
             },
             candidate: candidate.clone(),
             passed,
-            counterexample: if passed {
-                None
-            } else {
-                find_counterexample(&problem, &result)
-            },
+            counterexample: if passed { None } else { ce.clone() },
         });
 
         if passed {
@@ -234,20 +266,20 @@ pub fn transpile_func(
                 agent: agent.name().to_string(),
                 iterations,
                 final_candidate: candidate,
-                problem,
+                problem: problems[0].clone(),
                 result,
                 verified: true,
             });
         }
 
-        let ce = find_counterexample(&problem, &result).unwrap_or_default();
+        let ce = ce.unwrap_or_default();
         let repaired = agent.rewrite(&spec, &candidate, &ce)?;
         if repaired.stmts == candidate.stmts {
             // Agent could not improve further; synthesize from the contract as a
             // correct-by-construction fallback so the loop terminates.
             let syn = static_agent::synthesize_from_ensures(&spec);
-            let syn_problem = problem_for(module, func_idx, &syn.stmts)?;
-            let syn_result = verify(&syn_problem);
+            let syn_problems = problems_for(module, func_idx, &syn.stmts)?;
+            let (syn_result, _) = verify_function(&func.name, &syn_problems);
             iterations.push(LoopStep {
                 iteration: iter + 1,
                 action: "synthesize-from-ensures".to_string(),
@@ -261,7 +293,7 @@ pub fn transpile_func(
                 agent: agent.name().to_string(),
                 iterations,
                 final_candidate: syn,
-                problem: syn_problem,
+                problem: syn_problems[0].clone(),
                 result: syn_result.clone(),
                 verified: syn_result.all_passed,
             });
@@ -270,15 +302,15 @@ pub fn transpile_func(
     }
 
     // Loop exhausted without a proof; return the last candidate for diagnostics.
-    let problem = problem_for(module, func_idx, &candidate.stmts)?;
-    let result = verify(&problem);
+    let problems = problems_for(module, func_idx, &candidate.stmts)?;
+    let (result, _) = verify_function(&func.name, &problems);
     Ok(FuncOutcome {
         func_name: func.name.clone(),
         target,
         agent: agent.name().to_string(),
         iterations,
         final_candidate: candidate,
-        problem,
+        problem: problems[0].clone(),
         result,
         verified: false,
     })
